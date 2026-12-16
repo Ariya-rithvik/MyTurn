@@ -1,0 +1,93 @@
+:root {
+  --bg-pine-deep: #091815;
+  --bg-pine-mid: #102822;
+  --surface-card: #15312a;
+  --surface-elevated: #1b3d34;
+  --surface-input: #0e221d;
+  --border-subtle: rgba(248, 244, 232, 0.18);
+  --border-strong: rgba(248, 244, 232, 0.34);
+
+  --text-cream: #f8f4e8;
+  --text-muted: #c8d5cd;
+
+  --amber: #f4b942;
+  --amber-hover: #ffd06b;
+  --amber-ink: #0b1b17;
+
+  --cranberry: #b83242;
+  --cranberry-hover: #cf3d4e;
+  --cranberry-ink: #ffffff;
+
+  --pine-action: #245749;
+  --pine-action-hover: #2d6b5a;
+
+  --focus-ring: #ffd27d;
+
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Georgia', 'Times New Roman', serif;
+
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: radial-gradient(circle at 50% 18%, #183a31 0%, var(--bg-pine-deep) 68%);
+  color: var(--text-cream);
+  font-family: var(--font-sans);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
