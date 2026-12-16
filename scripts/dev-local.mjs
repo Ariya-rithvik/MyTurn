@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
 const lan = args.has('--lan');
 const fixtureOnly = args.has('--fixture');
 
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const host = lan ? '0.0.0.0' : '127.0.0.1';
+const apiPort = process.env.PORT ?? '8787';
 
 function getLanIpv4() {
   const nets = os.networkInterfaces();
@@ -23,10 +26,11 @@ function getLanIpv4() {
 
 const children = [];
 
-function startProcess(label, commandArgs, extraEnv) {
-  const child = spawn(npmCmd, commandArgs, {
+function startNode(label, scriptPath, scriptArgs, cwd, extraEnv) {
+  const child = spawn(process.execPath, [scriptPath, ...scriptArgs], {
+    cwd,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: false,
     env: { ...process.env, ...extraEnv },
   });
   child.on('exit', (code) => {
@@ -39,15 +43,30 @@ function startProcess(label, commandArgs, extraEnv) {
 }
 
 if (!fixtureOnly) {
-  startProcess('api', ['run', 'dev', '--workspace=@myturn/api'], {
-    HOST: host,
-    PORT: process.env.PORT ?? '8787',
-  });
+  const tsxCli = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  startNode(
+    'api',
+    tsxCli,
+    ['src/localServer.ts'],
+    path.join(repoRoot, 'services', 'api'),
+    {
+      HOST: host,
+      PORT: apiPort,
+    },
+  );
 }
 
-startProcess('web', ['run', 'dev', '--workspace=@myturn/web', '--', '--host', host, '--port', '5173'], {
-  VITE_TRANSPORT_MODE: fixtureOnly ? 'fixture' : (process.env.VITE_TRANSPORT_MODE ?? 'local'),
-});
+const viteCli = path.join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+startNode(
+  'web',
+  viteCli,
+  ['--host', host, '--port', '5173'],
+  path.join(repoRoot, 'apps', 'web'),
+  {
+    PORT: apiPort,
+    VITE_TRANSPORT_MODE: fixtureOnly ? 'fixture' : (process.env.VITE_TRANSPORT_MODE ?? 'local'),
+  },
+);
 
 if (lan) {
   const ip = getLanIpv4();

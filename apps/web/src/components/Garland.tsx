@@ -21,7 +21,7 @@ export function Garland({ lightCount, reducedMotion }: GarlandProps) {
           strokeLinecap="round"
         />
         {Array.from({ length: visibleBulbs }, (_, index) => {
-          const t = visibleBulbs === 1 ? 0.5 : index / (visibleBulbs - 1);
+          const t = (index + 1) / (visibleBulbs + 1);
           const x = 24 + t * span;
           const wave = Math.sin(t * Math.PI * 2) * 5;
           const y = 22 + Math.abs(wave);

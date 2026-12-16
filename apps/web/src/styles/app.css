@@ -328,7 +328,7 @@
 
 .qr-frame {
   background: #f8f4e8;
-  padding: 0.65rem;
+  padding: 0.5rem;
   border-radius: var(--radius-sm);
   width: fit-content;
   margin: 0 auto;
@@ -336,8 +336,8 @@
 
 .qr-frame img {
   display: block;
-  width: 176px;
-  height: 176px;
+  width: 140px;
+  height: 140px;
 }
 
 .control-grid {
@@ -352,7 +352,7 @@
   width: 100%;
   max-width: 640px;
   margin: 0 auto;
-  padding: 0.85rem 0.85rem calc(6.5rem + env(safe-area-inset-bottom, 0px));
+  padding: 0.85rem 0.85rem calc(9.5rem + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 0.85rem;

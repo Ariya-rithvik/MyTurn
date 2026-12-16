@@ -470,17 +470,8 @@ export function HostStageView({
                   stay on this laptop.
                 </p>
                 <div className="control-grid">
-                  <button type="button" className="btn" onClick={() => void handleCopyInvite()}>
+                  <button type="button" className="btn btn-primary" onClick={() => void handleCopyInvite()}>
                     Copy invite link
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={() => {
-                      window.open(joinUrl, '_blank', 'noopener');
-                    }}
-                  >
-                    Open guest tab
                   </button>
                 </div>
                 <span className="sr-only" aria-live="polite">

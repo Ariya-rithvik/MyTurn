@@ -59,16 +59,25 @@ export function GuestPhoneView({
   onNavigateHome,
   initialInviteOverride,
 }: GuestPhoneViewProps) {
-  // Parse invite from URL fragment and clear hash immediately
-  const [inviteInput, setInviteInput] = useState(() => {
-    if (initialInviteOverride) return initialInviteOverride;
+  // Parse invite from URL fragment purely (StrictMode-safe) and clear hash in effect
+  const [initialFragmentParsed] = useState<{ roomId: string; inviteSecret: string } | null>(() => {
+    if (initialInviteOverride) return parseInviteString(initialInviteOverride);
     if (typeof window !== 'undefined' && window.location.hash) {
-      const parsed = parseInviteString(window.location.href);
-      window.history.replaceState(null, '', window.location.pathname);
-      if (parsed) return `${parsed.roomId}.${parsed.inviteSecret}`;
+      return parseInviteString(window.location.href);
     }
-    return '';
+    return null;
   });
+
+  const [inviteInput, setInviteInput] = useState(() =>
+    initialFragmentParsed ? `${initialFragmentParsed.roomId}.${initialFragmentParsed.inviteSecret}` : '',
+  );
+  const [showManualInvite, setShowManualInvite] = useState(() => !initialFragmentParsed);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
 
   const [aliasInput, setAliasInput] = useState('');
   const [joining, setJoining] = useState(false);
@@ -489,19 +498,34 @@ export function GuestPhoneView({
             </div>
 
             <form onSubmit={handleJoin} className="host-panel">
-              <div className="field-group">
-                <label className="field-label" htmlFor="invite-code-input">
-                  Invite link or room code
-                </label>
-                <input
-                  id="invite-code-input"
-                  className="input"
-                  placeholder="Paste invite link or room.secret"
-                  value={inviteInput}
-                  onChange={(e) => setInviteInput(e.target.value)}
-                  required
-                />
-              </div>
+              {showManualInvite ? (
+                <div className="field-group">
+                  <label className="field-label" htmlFor="invite-code-input">
+                    Invite link or room code
+                  </label>
+                  <input
+                    id="invite-code-input"
+                    className="input"
+                    placeholder="Paste invite link or room.secret"
+                    value={inviteInput}
+                    onChange={(e) => setInviteInput(e.target.value)}
+                    required
+                  />
+                </div>
+              ) : (
+                <div className="row-between">
+                  <span className="status-pill" data-testid="invite-ready-pill">
+                    Room invite ready ({initialFragmentParsed?.roomId})
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-compact"
+                    onClick={() => setShowManualInvite(true)}
+                  >
+                    Use different invite
+                  </button>
+                </div>
+              )}
 
               <div className="field-group">
                 <label className="field-label" htmlFor="alias-input">
