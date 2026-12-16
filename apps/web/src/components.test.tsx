@@ -66,6 +66,7 @@ describe('MyTurn UI components and flows', () => {
     expect(await screen.findByText('Invite guests')).toBeInTheDocument();
     const createdRoom = await createSpy.mock.results[0]!.value;
     await user.click(screen.getByRole('button', { name: 'Enable sound' }));
+    await user.click(await screen.findByRole('button', { name: 'Yes, sound works' }));
 
     // Hide/show QR
     const qrToggle = screen.getByRole('button', { name: 'Hide QR' });
@@ -125,6 +126,9 @@ describe('MyTurn UI components and flows', () => {
       />,
     );
 
+    expect(await screen.findByTestId('invite-ready-pill')).toHaveTextContent(
+      'Room: Christmas Toast',
+    );
     await user.type(screen.getByLabelText('Your name'), 'Asha');
     await user.click(screen.getByRole('button', { name: 'Join toast' }));
 

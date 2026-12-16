@@ -138,6 +138,15 @@ export async function handler(event: HttpApiEventV2) {
       return response(201, res);
     }
 
+    if (method === 'POST' && path === '/preview') {
+      const body = parseBody(event);
+      const res = await engine.previewRoom(
+        typeof body.roomId === 'string' ? body.roomId : '',
+        typeof body.inviteSecret === 'string' ? body.inviteSecret : '',
+      );
+      return response(200, res);
+    }
+
     if (method === 'POST' && path === '/join') {
       const body = parseBody(event);
       const res = await engine.joinRoom(

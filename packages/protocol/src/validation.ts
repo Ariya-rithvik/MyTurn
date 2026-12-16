@@ -174,6 +174,7 @@ export function validateCommand(raw: unknown): ValidationResult<ClientCommand> {
     case 'FINISH':
     case 'PASS':
     case 'CLOSE':
+    case 'TAP_TREE':
       if (Object.keys(p).length > 0) {
         return { ok: false, code: 'INVALID', message: `${kind} takes no payload fields.` };
       }

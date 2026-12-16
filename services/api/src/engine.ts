@@ -22,6 +22,7 @@ import {
   type PlaybackMedia,
   type PrivateMemberState,
   type PublicRoomState,
+  type RoomPreviewResult,
   type ServerEvent,
   type SnapshotResponse,
   type StopReason,
@@ -163,8 +164,10 @@ export class MyTurnEngine {
       activeAlias: room.activeAlias,
       turnId: room.turnId,
       turnActivity: room.turnActivity,
+      takingMoreTime: room.takingMoreTime,
       queueCount: room.queue.length,
       lightCount: room.lightCount,
+      treeLights: room.treeTaps.length,
       expiresAt: room.expiresAt,
       activePlayback: room.activePlayback,
     };
@@ -177,6 +180,7 @@ export class MyTurnEngine {
     const isCurrentTurn = room.activeMemberId === member.memberId;
     const idx = room.queue.indexOf(member.memberId);
     const queuePosition = isCurrentTurn ? 0 : idx >= 0 ? idx + 1 : null;
+    const hasTappedTree = room.treeTaps.includes(member.memberId);
 
     let activePermit: ActivePermitSummary | null = null;
     if (isCurrentTurn && room.activePermitId) {
@@ -205,6 +209,7 @@ export class MyTurnEngine {
       alias: member.alias,
       isCurrentTurn,
       queuePosition,
+      hasTappedTree,
       activePermit,
       lastError: member.lastError,
     };
@@ -243,8 +248,10 @@ export class MyTurnEngine {
       activeAlias: null,
       turnId: null,
       turnActivity: 'IDLE',
+      takingMoreTime: false,
       queue: [],
       lightCount: 0,
+      treeTaps: [],
       activePermitId: null,
       pendingPrepareId: null,
       activePlayback: null,
@@ -271,6 +278,29 @@ export class MyTurnEngine {
       displayCredential,
       expiresAt,
       state: MyTurnEngine.toPublicState(room),
+    };
+  }
+
+  async previewRoom(roomId: string, inviteSecret: string): Promise<RoomPreviewResult> {
+    if (!roomId || !inviteSecret) {
+      throw new EngineError('INVALID', 'Invalid room invite link.', 400);
+    }
+    const room = await this.store.getRoom(roomId);
+    if (!room) {
+      throw new EngineError('WRONG_ROOM', 'This room could not be found.', 404);
+    }
+    if (this.now() > room.expiresAt || room.status === 'CLOSED') {
+      throw new EngineError('EXPIRED', 'This toast session has ended.', 410);
+    }
+    if (!constantTimeHexEqual(hashCredential(inviteSecret), room.inviteSecretHash)) {
+      throw new EngineError('INVALID', 'Invite code is invalid or expired.', 403);
+    }
+    return {
+      roomId: room.roomId,
+      roomName: room.roomName,
+      prompt: room.prompt,
+      status: room.status,
+      locked: room.locked,
     };
   }
 
@@ -374,6 +404,7 @@ export class MyTurnEngine {
 
   async getSnapshot(roomId: string, credential: string): Promise<SnapshotResponse> {
     const actor = await this.authenticate(roomId, credential);
+    await this.expireRoomLeaseIfNeeded(roomId);
     const room = await this.store.getRoom(roomId);
     if (!room) {
       throw new EngineError('WRONG_ROOM', 'Room does not exist.', 404);
@@ -401,6 +432,7 @@ export class MyTurnEngine {
     if (actor.role !== 'stage') {
       throw new EngineError('INVALID', 'Only the shared stage can fetch playback audio.', 403);
     }
+    await this.expireRoomLeaseIfNeeded(roomId);
     const room = await this.store.getRoom(roomId);
     if (!room || room.status === 'CLOSED' || this.now() > room.expiresAt) {
       throw new EngineError('EXPIRED', 'This toast session has ended.', 410);
@@ -533,6 +565,7 @@ export class MyTurnEngine {
         activeAlias: null,
         turnId: null,
         turnActivity: 'IDLE',
+        takingMoreTime: false,
         activePermitId: null,
         pendingPrepareId: null,
         activePlayback: null,
@@ -548,6 +581,7 @@ export class MyTurnEngine {
         activeAlias: null,
         turnId: null,
         turnActivity: 'IDLE',
+        takingMoreTime: false,
         activePermitId: null,
         pendingPrepareId: null,
         activePlayback: null,
@@ -566,6 +600,7 @@ export class MyTurnEngine {
       activeAlias: member.alias,
       turnId: randomId('trn'),
       turnActivity: 'COMPOSING',
+      takingMoreTime: false,
       activePermitId: null,
       pendingPrepareId: null,
       activePlayback: null,
@@ -588,10 +623,11 @@ export class MyTurnEngine {
     actor: AuthActor,
     cmd: ClientCommand,
   ): Promise<CommandResult> {
-    const room = await this.store.getRoom(cmd.roomId);
-    if (!room) {
+    const initialRoom = await this.store.getRoom(cmd.roomId);
+    if (!initialRoom) {
       throw new EngineError('WRONG_ROOM', 'Room does not exist.', 404);
     }
+    const room = await this.expireLeaseUnlocked(initialRoom);
     const now = this.now();
     if (now > room.expiresAt || room.status === 'CLOSED') {
       return this.failCommand(room, actor, 'EXPIRED', 'This toast session has ended.');
@@ -782,6 +818,34 @@ export class MyTurnEngine {
         const nextRoom: RoomRecord = {
           ...room,
           revision: room.revision + 1,
+          takingMoreTime: true,
+        };
+        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.emit(room.roomId, {
+          audience: 'all',
+          event: {
+            v: PROTOCOL_VERSION,
+            type: 'STATE',
+            revision: nextRoom.revision,
+            roomId: room.roomId,
+            state: MyTurnEngine.toPublicState(nextRoom),
+          },
+        });
+        return this.successCommand(nextRoom, actor);
+      }
+
+      case 'TAP_TREE': {
+        const member = assertGuest();
+        if (!member) {
+          return this.failCommand(room, actor, 'INVALID', 'Only joined guests can light the tree.');
+        }
+        if (room.treeTaps.includes(member.memberId)) {
+          return this.successCommand(room, actor);
+        }
+        const nextRoom: RoomRecord = {
+          ...room,
+          revision: room.revision + 1,
+          treeTaps: [...room.treeTaps, member.memberId],
         };
         await this.store.updateRoomConditional(room.revision, nextRoom);
         await this.emit(room.roomId, {
@@ -817,6 +881,7 @@ export class MyTurnEngine {
           ...room,
           revision: room.revision + 1,
           turnActivity: 'SPEAKING_SELF',
+          takingMoreTime: false,
           activePlayback: null,
         };
         await this.store.updateRoomConditional(room.revision, nextRoom);
@@ -853,6 +918,7 @@ export class MyTurnEngine {
           ...room,
           revision: room.revision + 1,
           turnActivity: 'SHOWING_TEXT',
+          takingMoreTime: false,
           activePlayback: {
             playbackId: null,
             mode: 'CAPTION',
@@ -965,6 +1031,7 @@ export class MyTurnEngine {
           ...room,
           revision: room.revision + 1,
           turnActivity: 'PLAYING',
+          takingMoreTime: false,
           activePermitId: null,
           pendingPrepareId: null,
           activePlayback: {
@@ -1522,63 +1589,75 @@ export class MyTurnEngine {
     return finalResult;
   }
 
+  private async expireLeaseUnlocked(room: RoomRecord): Promise<RoomRecord> {
+    if (
+      room.status !== 'OPEN' ||
+      !room.activePlayback ||
+      room.activePlayback.mode !== 'AVATAR' ||
+      this.now() <= room.activePlayback.leaseExpiresAt
+    ) {
+      return room;
+    }
+    const expiredPlaybackId = room.activePlayback.playbackId;
+    const prevTurnId = room.turnId;
+    if (expiredPlaybackId) {
+      await this.store.deleteMedia(room.roomId, expiredPlaybackId);
+    }
+    const nextRoom: RoomRecord = {
+      ...room,
+      revision: room.revision + 1,
+      turnActivity: room.activeMemberId ? 'COMPOSING' : 'IDLE',
+      activePlayback: null,
+    };
+    await this.store.updateRoomConditional(room.revision, nextRoom);
+    await this.emit(room.roomId, {
+      audience: 'all',
+      event: {
+        v: PROTOCOL_VERSION,
+        type: 'STOPPED',
+        revision: nextRoom.revision,
+        roomId: room.roomId,
+        turnId: prevTurnId,
+        playbackId: expiredPlaybackId,
+        reason: 'LEASE_EXPIRED',
+      },
+    });
+    await this.emit(room.roomId, {
+      audience: 'all',
+      event: {
+        v: PROTOCOL_VERSION,
+        type: 'STATE',
+        revision: nextRoom.revision,
+        roomId: room.roomId,
+        state: MyTurnEngine.toPublicState(nextRoom),
+      },
+    });
+    return nextRoom;
+  }
+
+  async expireRoomLeaseIfNeeded(roomId: string): Promise<void> {
+    const current = await this.store.getRoom(roomId);
+    if (
+      !current ||
+      current.status !== 'OPEN' ||
+      !current.activePlayback ||
+      current.activePlayback.mode !== 'AVATAR' ||
+      this.now() <= current.activePlayback.leaseExpiresAt
+    ) {
+      return;
+    }
+    await this.withRoomLock(roomId, async () => {
+      const fresh = await this.store.getRoom(roomId);
+      if (fresh) {
+        await this.expireLeaseUnlocked(fresh);
+      }
+    });
+  }
+
   async expireStaleLeases(): Promise<void> {
     const rooms = await this.store.listRooms();
-    const now = this.now();
     for (const r of rooms) {
-      if (
-        r.status === 'OPEN' &&
-        r.activePlayback &&
-        r.activePlayback.mode === 'AVATAR' &&
-        now > r.activePlayback.leaseExpiresAt
-      ) {
-        await this.withRoomLock(r.roomId, async () => {
-          const fresh = await this.store.getRoom(r.roomId);
-          if (
-            !fresh ||
-            fresh.status !== 'OPEN' ||
-            !fresh.activePlayback ||
-            fresh.activePlayback.mode !== 'AVATAR' ||
-            this.now() <= fresh.activePlayback.leaseExpiresAt
-          ) {
-            return;
-          }
-          const expiredPlaybackId = fresh.activePlayback.playbackId;
-          const prevTurnId = fresh.turnId;
-          if (expiredPlaybackId) {
-            await this.store.deleteMedia(fresh.roomId, expiredPlaybackId);
-          }
-          const nextRoom: RoomRecord = {
-            ...fresh,
-            revision: fresh.revision + 1,
-            turnActivity: fresh.activeMemberId ? 'COMPOSING' : 'IDLE',
-            activePlayback: null,
-          };
-          await this.store.updateRoomConditional(fresh.revision, nextRoom);
-          await this.emit(fresh.roomId, {
-            audience: 'all',
-            event: {
-              v: PROTOCOL_VERSION,
-              type: 'STOPPED',
-              revision: nextRoom.revision,
-              roomId: fresh.roomId,
-              turnId: prevTurnId,
-              playbackId: expiredPlaybackId,
-              reason: 'LEASE_EXPIRED',
-            },
-          });
-          await this.emit(fresh.roomId, {
-            audience: 'all',
-            event: {
-              v: PROTOCOL_VERSION,
-              type: 'STATE',
-              revision: nextRoom.revision,
-              roomId: fresh.roomId,
-              state: MyTurnEngine.toPublicState(nextRoom),
-            },
-          });
-        });
-      }
+      await this.expireRoomLeaseIfNeeded(r.roomId);
     }
   }
 }

@@ -10,6 +10,7 @@ import {
   type CreateRoomResult,
   type JoinRoomResult,
   type PlaybackMedia,
+  type RoomPreviewResult,
   type ServerEvent,
   type SnapshotResponse,
   type Transport,
@@ -73,6 +74,23 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       });
       if (!res.ok) throw await parseError(res);
       return (await res.json()) as CreateRoomResult;
+    },
+
+    async previewInvite(invite: string): Promise<RoomPreviewResult> {
+      const parsed = parseInviteString(invite);
+      if (!parsed) {
+        throw new Error('Enter a valid invite link or room code.');
+      }
+      const res = await fetch(`${apiBase}/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId: parsed.roomId,
+          inviteSecret: parsed.inviteSecret,
+        }),
+      });
+      if (!res.ok) throw await parseError(res);
+      return (await res.json()) as RoomPreviewResult;
     },
 
     async join(invite: string, alias: string): Promise<JoinRoomResult> {

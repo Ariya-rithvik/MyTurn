@@ -41,6 +41,7 @@ export const COMMAND_KINDS = [
   'LOCK',
   'CLOSE',
   'RENEW_LEASE',
+  'TAP_TREE',
 ] as const;
 
 export const ERROR_CODES = [

@@ -90,6 +90,7 @@ export interface CommandPayloads {
   RENEW_LEASE: {
     playbackId: string;
   };
+  TAP_TREE: Record<string, never>;
 }
 
 export interface ClientCommand<K extends CommandKind = CommandKind> {
@@ -124,8 +125,10 @@ export interface PublicRoomState {
   activeAlias: string | null;
   turnId: string | null;
   turnActivity: TurnActivity;
+  takingMoreTime: boolean;
   queueCount: number;
   lightCount: number;
+  treeLights: number;
   expiresAt: number;
   activePlayback: PublicPlaybackSummary | null;
 }
@@ -144,6 +147,7 @@ export interface PrivateMemberState {
   alias: string;
   isCurrentTurn: boolean;
   queuePosition: number | null;
+  hasTappedTree: boolean;
   activePermit: ActivePermitSummary | null;
   lastError: {
     code: ErrorCode;
@@ -280,9 +284,18 @@ export interface ApiErrorBody {
   message: string;
 }
 
+export interface RoomPreviewResult {
+  roomId: string;
+  roomName: string;
+  prompt: string;
+  status: RoomStatus;
+  locked: boolean;
+}
+
 export interface Transport {
   readonly mode: TransportMode;
   createRoom(input?: CreateRoomInput): Promise<CreateRoomResult>;
+  previewInvite(invite: string): Promise<RoomPreviewResult>;
   join(invite: string, alias: string): Promise<JoinRoomResult>;
   connect(
     session: ClientSession,

@@ -18,6 +18,7 @@ import {
   type JoinRoomResult,
   type PrivateMemberState,
   type PublicRoomState,
+  type RoomPreviewResult,
   type Transport,
   type VoiceId,
 } from '../transport/index.js';
@@ -72,12 +73,32 @@ export function GuestPhoneView({
     initialFragmentParsed ? `${initialFragmentParsed.roomId}.${initialFragmentParsed.inviteSecret}` : '',
   );
   const [showManualInvite, setShowManualInvite] = useState(() => !initialFragmentParsed);
+  const [roomPreview, setRoomPreview] = useState<RoomPreviewResult | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
+
+  useEffect(() => {
+    if (!inviteInput || !parseInviteString(inviteInput)) {
+      setRoomPreview(null);
+      return;
+    }
+    let cancelled = false;
+    transport
+      .previewInvite(inviteInput)
+      .then((info) => {
+        if (!cancelled) setRoomPreview(info);
+      })
+      .catch(() => {
+        if (!cancelled) setRoomPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteInput, transport]);
 
   const [aliasInput, setAliasInput] = useState('');
   const [joining, setJoining] = useState(false);
@@ -280,7 +301,8 @@ export function GuestPhoneView({
       | 'SAY_SELF'
       | 'STOP'
       | 'FINISH'
-      | 'PASS',
+      | 'PASS'
+      | 'TAP_TREE',
   ) => {
     if (!session) return;
     setActionError(null);
@@ -513,17 +535,26 @@ export function GuestPhoneView({
                   />
                 </div>
               ) : (
-                <div className="row-between">
-                  <span className="status-pill" data-testid="invite-ready-pill">
-                    Room invite ready ({initialFragmentParsed?.roomId})
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-compact"
-                    onClick={() => setShowManualInvite(true)}
-                  >
-                    Use different invite
-                  </button>
+                <div className="host-panel">
+                  <div className="row-between">
+                    <span className="status-pill" data-testid="invite-ready-pill">
+                      {roomPreview
+                        ? `Room: ${roomPreview.roomName}`
+                        : `Room invite ready (${initialFragmentParsed?.roomId})`}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-compact"
+                      onClick={() => setShowManualInvite(true)}
+                    >
+                      Use different invite
+                    </button>
+                  </div>
+                  {roomPreview && (
+                    <div className="muted" data-testid="invite-preview-prompt">
+                      Question: {roomPreview.prompt}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -651,6 +682,23 @@ export function GuestPhoneView({
             {actionError && (
               <div className="alert-box" role="alert">
                 <span>{actionError}</span>
+              </div>
+            )}
+
+            {roomState.lightCount > 0 && (
+              <div className="row-between">
+                <span className="muted">
+                  Tree star: {roomState.treeLights}{' '}
+                  {roomState.treeLights === 1 ? 'friend lit it' : 'friends lit it'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  disabled={selfState.hasTappedTree}
+                  onClick={() => void sendSimpleCommand('TAP_TREE')}
+                >
+                  {selfState.hasTappedTree ? 'Tree lit ★' : 'Light the tree together ★'}
+                </button>
               </div>
             )}
           </section>
@@ -843,29 +891,33 @@ export function GuestPhoneView({
           <section className="confirm-box" aria-label="Confirm line action">
             {deliveryMode === 'myself' && (
               <>
-                <div className="row-between">
-                  <strong>Read in your own voice (sends no draft)</strong>
-                  <div className="cue-card-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void sendSimpleCommand('SAY_SELF')}
-                    >
-                      I&apos;ll say this
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      onClick={handleAdvanceLocalCard}
-                    >
-                      Next
-                    </button>
+                <div>
+                  <strong>Read in your own voice</strong>
+                  <div className="muted">
+                    Destination: Your phone only (never sent) • Mode: Myself
                   </div>
                 </div>
+                <p className="confirm-preview" data-testid="self-reading-card">
+                  {selectedTextTrimmed || 'Ready to speak in the room.'}
+                </p>
+                <div className="cue-card-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void sendSimpleCommand('SAY_SELF')}
+                  >
+                    I&apos;ll say this
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    onClick={handleAdvanceLocalCard}
+                  >
+                    Next
+                  </button>
+                </div>
                 {readingLocalSelf && (
-                  <p className="confirm-preview" data-testid="self-reading-card">
-                    {selectedTextTrimmed || 'Ready to speak in the room.'}
-                  </p>
+                  <span className="status-pill">Speaking in the room</span>
                 )}
               </>
             )}

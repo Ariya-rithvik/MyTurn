@@ -283,7 +283,10 @@ describe('MyTurnEngine state machine and security boundaries', () => {
     const playbackId = play.state.activePlayback!.playbackId!;
 
     advanceTime(LEASE_TIMEOUT_MS + 100);
-    await engine.expireStaleLeases();
+    // Lazy expiry on snapshot (stateless Lambda path without background interval)
+    const snapAfterExpiry = await engine.getSnapshot(room.roomId, room.displayCredential);
+    expect(snapAfterExpiry.state.activePlayback).toBeNull();
+    expect(snapAfterExpiry.state.turnActivity).toBe('COMPOSING');
 
     const stopped = emitted.find(
       (e): e is { audience: 'all'; event: Extract<ServerEvent, { type: 'STOPPED' }> } =>
@@ -291,6 +294,55 @@ describe('MyTurnEngine state machine and security boundaries', () => {
     );
     expect(stopped).toBeTruthy();
     await expect(engine.getMedia(room.roomId, room.displayCredential, playbackId)).rejects.toThrow(EngineError);
+  });
+
+  it('previews room safely, marks MORE_TIME gently, and tracks TAP_TREE once per guest', async () => {
+    const { engine } = makeTestHarness();
+    const room = await engine.createRoom({ roomName: 'Winter Friends', prompt: 'Who helped you?' });
+    const preview = await engine.previewRoom(room.roomId, room.guestInviteSecret);
+    expect(preview).toEqual({
+      roomId: room.roomId,
+      roomName: 'Winter Friends',
+      prompt: 'Who helped you?',
+      status: 'OPEN',
+      locked: false,
+    });
+
+    const a = await engine.joinRoom(room.roomId, room.guestInviteSecret, 'Asha');
+    const q = await engine.executeCommand(a.memberCredential, {
+      v: PROTOCOL_VERSION,
+      requestId: 'q-1',
+      roomId: room.roomId,
+      kind: 'QUEUE',
+      payload: {},
+    });
+    const more = await engine.executeCommand(a.memberCredential, {
+      v: PROTOCOL_VERSION,
+      requestId: 'mt-1',
+      roomId: room.roomId,
+      turnId: q.state.turnId!,
+      kind: 'MORE_TIME',
+      payload: {},
+    });
+    expect(more.state.takingMoreTime).toBe(true);
+
+    const tree1 = await engine.executeCommand(a.memberCredential, {
+      v: PROTOCOL_VERSION,
+      requestId: 'tr-1',
+      roomId: room.roomId,
+      kind: 'TAP_TREE',
+      payload: {},
+    });
+    const tree2 = await engine.executeCommand(a.memberCredential, {
+      v: PROTOCOL_VERSION,
+      requestId: 'tr-2',
+      roomId: room.roomId,
+      kind: 'TAP_TREE',
+      payload: {},
+    });
+    expect(tree1.state.treeLights).toBe(1);
+    expect(tree2.state.treeLights).toBe(1);
+    expect(tree2.self?.hasTappedTree).toBe(true);
   });
 
   it('calls Polly MP3 and JSON viseme marks in parallel and falls back cleanly if marks fail', async () => {

@@ -38,13 +38,14 @@ export interface UseStageAudioOptions {
 
 export interface StageAudioState {
   audioEnabled: boolean;
-  chimeStatus: 'idle' | 'played' | 'blocked';
+  chimeStatus: 'idle' | 'confirming' | 'confirmed' | 'blocked';
   isPlaying: boolean;
   mouthPose: MouthPose;
   hasTimedVisemes: boolean;
   audioSource: PlaybackMedia['source'] | null;
   audioWarning: string | null;
   enableSound: () => Promise<boolean>;
+  confirmSound: () => Promise<void>;
   disableSound: () => Promise<void>;
   stopImmediately: (reason?: string) => void;
 }
@@ -58,7 +59,7 @@ export function useStageAudio({
   onClearedByWatchdog,
 }: UseStageAudioOptions): StageAudioState {
   const [audioEnabled, setAudioEnabled] = useState(false);
-  const [chimeStatus, setChimeStatus] = useState<'idle' | 'played' | 'blocked'>('idle');
+  const [chimeStatus, setChimeStatus] = useState<'idle' | 'confirming' | 'confirmed' | 'blocked'>('idle');
   const [isPlaying, setIsPlaying] = useState(false);
   const [mouthPose, setMouthPose] = useState<MouthPose>('rest');
   const [hasTimedVisemes, setHasTimedVisemes] = useState(true);
@@ -189,11 +190,16 @@ export function useStageAudio({
     if (!audioElRef.current && typeof Audio !== 'undefined') {
       audioElRef.current = new Audio();
     }
-    setAudioEnabled(true);
-    setChimeStatus('played');
-    await sendStageReady(true);
+    setChimeStatus('confirming');
     return true;
   }, [playChime, sendStageReady]);
+
+  const confirmSound = useCallback(async () => {
+    setAudioWarning(null);
+    setAudioEnabled(true);
+    setChimeStatus('confirmed');
+    await sendStageReady(true);
+  }, [sendStageReady]);
 
   const disableSound = useCallback(async () => {
     stopImmediately();
@@ -430,6 +436,7 @@ export function useStageAudio({
     audioSource,
     audioWarning,
     enableSound,
+    confirmSound,
     disableSound,
     stopImmediately,
   };

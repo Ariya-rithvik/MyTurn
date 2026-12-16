@@ -27,6 +27,7 @@ import {
   type PlaybackMedia,
   type PrivateMemberState,
   type PublicRoomState,
+  type RoomPreviewResult,
   type ServerEvent,
   type SnapshotResponse,
   type Transport,
@@ -86,8 +87,10 @@ interface FixtureRoom {
   activeAlias: string | null;
   turnId: string | null;
   turnActivity: PublicRoomState['turnActivity'];
+  takingMoreTime: boolean;
   queue: string[];
   lightCount: number;
+  treeTaps: Set<string>;
   expiresAt: number;
   activePlayback: PublicRoomState['activePlayback'];
   pendingPrepareId: string | null;
@@ -123,8 +126,10 @@ export const FIXTURE_EXAMPLE_EVENTS: Record<ServerEvent['type'], ServerEvent> = 
       activeAlias: 'Asha',
       turnId: 'trn_fixture_1',
       turnActivity: 'COMPOSING',
+      takingMoreTime: false,
       queueCount: 1,
       lightCount: 1,
+      treeLights: 0,
       expiresAt: Date.now() + ROOM_TTL_MS,
       activePlayback: null,
     },
@@ -133,6 +138,7 @@ export const FIXTURE_EXAMPLE_EVENTS: Record<ServerEvent['type'], ServerEvent> = 
       alias: 'Asha',
       isCurrentTurn: true,
       queuePosition: 0,
+      hasTappedTree: false,
       activePermit: null,
       lastError: null,
     },
@@ -260,8 +266,10 @@ export function createFixtureTransportWithControls(
     activeAlias: room.activeAlias,
     turnId: room.turnId,
     turnActivity: room.turnActivity,
+    takingMoreTime: room.takingMoreTime,
     queueCount: room.queue.length,
     lightCount: room.lightCount,
+    treeLights: room.treeTaps.size,
     expiresAt: room.expiresAt,
     activePlayback: room.activePlayback,
   });
@@ -282,6 +290,7 @@ export function createFixtureTransportWithControls(
       alias: member.alias,
       isCurrentTurn,
       queuePosition: isCurrentTurn ? 0 : pos >= 0 ? pos + 1 : null,
+      hasTappedTree: room.treeTaps.has(member.memberId),
       activePermit: activePermitEntry
         ? {
             permitId: activePermitEntry.permitId,
@@ -339,6 +348,7 @@ export function createFixtureTransportWithControls(
     room.activeAlias = m ? m.alias : null;
     room.turnId = m ? nextId('trn') : null;
     room.turnActivity = m ? 'COMPOSING' : 'IDLE';
+    room.takingMoreTime = false;
     room.activePlayback = null;
     room.pendingPrepareId = null;
   };
@@ -368,8 +378,10 @@ export function createFixtureTransportWithControls(
         activeAlias: null,
         turnId: null,
         turnActivity: 'IDLE',
+        takingMoreTime: false,
         queue: [],
         lightCount: 0,
+        treeTaps: new Set(),
         expiresAt: Date.now() + ROOM_TTL_MS,
         activePlayback: null,
         pendingPrepareId: null,
@@ -388,6 +400,25 @@ export function createFixtureTransportWithControls(
         displayCredential: room.displayCredential,
         expiresAt: room.expiresAt,
         state: toPublicState(room),
+      };
+    },
+
+    async previewInvite(invite: string): Promise<RoomPreviewResult> {
+      const parsed = parseInviteString(invite);
+      if (!parsed) throw new Error('Enter a valid invite link or room code.');
+      const room = rooms.get(parsed.roomId);
+      if (!room || room.guestInviteSecret !== parsed.inviteSecret) {
+        throw new Error('Room not found or invite invalid.');
+      }
+      if (room.status === 'CLOSED' || Date.now() > room.expiresAt) {
+        throw new Error('This toast session has ended.');
+      }
+      return {
+        roomId: room.roomId,
+        roomName: room.roomName,
+        prompt: room.prompt,
+        status: room.status,
+        locked: room.locked,
       };
     },
 
@@ -644,7 +675,16 @@ export function createFixtureTransportWithControls(
             if (!member || room.activeMemberId !== member.memberId) {
               return fail('WRONG_TURN', 'It is not your turn right now.');
             }
+            room.takingMoreTime = true;
             room.revision += 1;
+            break;
+          }
+          case 'TAP_TREE': {
+            if (!member) return fail('INVALID', 'Guest session required.');
+            if (!room.treeTaps.has(member.memberId)) {
+              room.treeTaps.add(member.memberId);
+              room.revision += 1;
+            }
             break;
           }
           case 'SAY_SELF': {
@@ -652,6 +692,7 @@ export function createFixtureTransportWithControls(
               return fail('WRONG_TURN', 'It is not your turn right now.');
             }
             room.turnActivity = 'SPEAKING_SELF';
+            room.takingMoreTime = false;
             room.activePlayback = null;
             room.revision += 1;
             break;
@@ -663,6 +704,7 @@ export function createFixtureTransportWithControls(
             const p = cmd.payload as ClientCommand<'SHOW_TEXT'>['payload'];
             const expiry = Date.now() + PLAYBACK_MAX_MS;
             room.turnActivity = 'SHOWING_TEXT';
+            room.takingMoreTime = false;
             room.activePlayback = {
               playbackId: null,
               mode: 'CAPTION',
@@ -708,6 +750,7 @@ export function createFixtureTransportWithControls(
             const expiry = Date.now() + PLAYBACK_MAX_MS;
             const leaseExpiresAt = Date.now() + LEASE_TIMEOUT_MS;
             room.turnActivity = 'PLAYING';
+            room.takingMoreTime = false;
             room.activePlayback = {
               playbackId,
               mode: 'AVATAR',

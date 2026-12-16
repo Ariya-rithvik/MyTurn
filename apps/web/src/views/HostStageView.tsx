@@ -328,9 +328,11 @@ export function HostStageView({
           ? 'Speaking in the room'
           : roomState.turnActivity === 'SHOWING_TEXT'
             ? 'Sharing caption'
-            : roomState.activeAlias
-              ? 'Composing privately'
-              : 'Waiting for next guest';
+            : roomState.takingMoreTime
+              ? 'Taking a moment'
+              : roomState.activeAlias
+                ? 'Composing privately'
+                : 'Waiting for next guest';
 
   return (
     <div className="app-shell">
@@ -362,29 +364,64 @@ export function HostStageView({
             <span data-testid="stage-queue-count">
               {roomState.queueCount} {roomState.queueCount === 1 ? 'person waiting' : 'people waiting'}
             </span>
+            {roomState.treeLights > 0 && (
+              <>
+                <span aria-hidden="true">•</span>
+                <span className="status-pill" data-testid="tree-lights-count">
+                  ★ Tree lit by {roomState.treeLights}
+                </span>
+              </>
+            )}
           </div>
 
           {!isClosed && !audio.audioEnabled && (
             <div className="confirm-box" role="region" aria-label="Stage sound setup">
               <div className="row-between">
                 <div>
-                  <strong>Enable stage sound</strong>
+                  <strong>
+                    {audio.chimeStatus === 'confirming'
+                      ? 'Did you hear the chime?'
+                      : 'Enable stage sound'}
+                  </strong>
                   <p className="muted" style={{ margin: '0.2rem 0 0' }}>
-                    Tap once so this browser allows the star character to speak. Guests can still
-                    use text captions if muted.
+                    {audio.chimeStatus === 'confirming'
+                      ? 'Confirm your laptop speakers are audible, or switch to captions only.'
+                      : 'Tap once so this browser allows the star character to speak. Guests can still use text captions if muted.'}
                   </p>
                 </div>
                 <div className="badge-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => {
-                      setMuted(false);
-                      void audio.enableSound();
-                    }}
-                  >
-                    Enable sound
-                  </button>
+                  {audio.chimeStatus === 'confirming' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => {
+                          setMuted(false);
+                          void audio.confirmSound();
+                        }}
+                      >
+                        Yes, sound works
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-compact"
+                        onClick={() => void audio.enableSound()}
+                      >
+                        Play chime again
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => {
+                        setMuted(false);
+                        void audio.enableSound();
+                      }}
+                    >
+                      Enable sound
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-ghost btn-compact"
@@ -584,7 +621,9 @@ export function HostStageView({
                   const nextMuted = !muted;
                   setMuted(nextMuted);
                   if (!nextMuted) {
-                    void audio.enableSound();
+                    void audio.enableSound().then((ok) => {
+                      if (ok) void audio.confirmSound();
+                    });
                   } else {
                     void audio.disableSound();
                   }
@@ -593,7 +632,7 @@ export function HostStageView({
                 Stage audio: {muted ? 'Muted' : audio.audioEnabled ? 'On' : 'Off'}
               </button>
             </div>
-            {audio.chimeStatus === 'played' && !muted && (
+            {audio.chimeStatus === 'confirmed' && !muted && (
               <button
                 type="button"
                 className="btn btn-ghost btn-compact"

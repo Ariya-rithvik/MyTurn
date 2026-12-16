@@ -139,6 +139,16 @@ export async function createLocalMyTurnServer(options?: LocalServerOptions) {
         return;
       }
 
+      if (req.method === 'POST' && url.pathname === '/preview') {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const result = await engine.previewRoom(
+          typeof body.roomId === 'string' ? body.roomId : '',
+          typeof body.inviteSecret === 'string' ? body.inviteSecret : '',
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/join') {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const result = await engine.joinRoom(

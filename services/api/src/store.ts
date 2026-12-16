@@ -24,8 +24,10 @@ export interface RoomRecord {
   activeAlias: string | null;
   turnId: string | null;
   turnActivity: TurnActivity;
+  takingMoreTime: boolean;
   queue: string[];
   lightCount: number;
+  treeTaps: string[];
   activePermitId: string | null;
   pendingPrepareId: string | null;
   activePlayback: PublicPlaybackSummary | null;

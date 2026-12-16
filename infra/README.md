@@ -8,13 +8,11 @@
 3. Budget alert configured in AWS Billing before deploying.
 
 ## Backend Build & Deploy (SAM)
-1. Build protocol and bundle Lambdas:
+1. Build protocol, TypeScript API, and bundled Lambda handlers (`services/api/dist/lambda/*.mjs`):
    ```bash
    npm ci
-   npm run build --workspace=@myturn/protocol
-   npm run build --workspace=@myturn/api
+   npm run build
    ```
-   > Note: Because `@myturn/api` uses workspace dependency `@myturn/protocol`, bundle `services/api/src/lambdaHttp.ts` and `services/api/src/lambdaWs.ts` with `esbuild` (excluding `@aws-sdk/*` which is provided or bundled as preferred) into `services/api/dist` before running `sam deploy`.
 2. Deploy with SAM:
    ```bash
    cd infra
