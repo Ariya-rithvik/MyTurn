@@ -1,0 +1,196 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: MyTurn Winter Hacks ephemeral toast backend (HTTP API, WebSocket API, DynamoDB TTL, Polly)
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: https://main.example.amplifyapp.com
+    Description: Exact Amplify Hosting or web origin allowed for CORS
+  PollyVoiceId:
+    Type: String
+    Default: Kajal
+    AllowedValues:
+      - Kajal
+      - Joanna
+  PollyEngine:
+    Type: String
+    Default: neural
+    AllowedValues:
+      - neural
+      - standard
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architecture: arm64
+    MemorySize: 256
+    Timeout: 15
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref EphemeralTable
+        POLLY_VOICE_ID: !Ref PollyVoiceId
+        POLLY_ENGINE: !Ref PollyEngine
+        AWS_POLLY_ENABLED: 'true'
+
+Resources:
+  EphemeralTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttlEpoch
+        Enabled: true
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Room-Id
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+
+  WebSocketApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: myturn-ws
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.type
+
+  WebSocketStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref WebSocketApi
+      StageName: prod
+      AutoDeploy: true
+
+  HttpHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../services/api/dist
+      Handler: lambdaHttp.handler
+      Environment:
+        Variables:
+          WS_MANAGEMENT_ENDPOINT: !Sub https://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EphemeralTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - polly:SynthesizeSpeech
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - execute-api:ManageConnections
+              Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*
+      Events:
+        CreateRoom:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /rooms
+            Method: POST
+        JoinRoom:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /join
+            Method: POST
+        Commands:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /commands
+            Method: POST
+        Snapshot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /snapshot
+            Method: GET
+        Media:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /media/{playbackId}
+            Method: GET
+
+  WsHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../services/api/dist
+      Handler: lambdaWs.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EphemeralTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - execute-api:ManageConnections
+              Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*
+
+  WsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WsHandlerFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebSocketApi}/*/*
+
+  WsIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref WebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsHandlerFunction.Arn}/invocations
+
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: $connect
+      Target: !Sub integrations/${WsIntegration}
+
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: $disconnect
+      Target: !Sub integrations/${WsIntegration}
+
+  WsDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref WebSocketApi
+      RouteKey: $default
+      Target: !Sub integrations/${WsIntegration}
+
+Outputs:
+  HttpApiUrl:
+    Description: Base HTTPS URL for VITE_API_BASE_URL
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+  WebSocketUrl:
+    Description: Base WSS URL for VITE_WS_URL
+    Value: !Sub wss://${WebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+  TableName:
+    Description: Ephemeral DynamoDB table with 2-hour TTL
+    Value: !Ref EphemeralTable

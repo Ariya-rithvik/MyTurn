@@ -1,0 +1,302 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  PROTOCOL_VERSION,
+  type ErrorCode,
+  type ServerEvent,
+} from '@myturn/protocol';
+import { EngineError, MyTurnEngine, type AuthActor, type EmittedEvent } from './engine.js';
+import { MemoryRoomStore } from './memoryStore.js';
+import { createLocalMockSynthesizer, createPollySynthesizer, type SpeechSynthesizer } from './polly.js';
+
+interface SocketSubscription {
+  ws: WebSocket;
+  roomId: string;
+  actor: AuthActor;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.from(chunk as Uint8Array);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new EngineError('INVALID', 'Request body too large.', 413);
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new EngineError('INVALID', 'Invalid JSON body.', 400);
+  }
+}
+
+function extractBearer(req: IncomingMessage): string {
+  const auth = req.headers.authorization;
+  if (!auth || !auth.startsWith('Bearer ')) return '';
+  return auth.slice('Bearer '.length).trim();
+}
+
+export interface LocalServerOptions {
+  port?: number;
+  host?: string;
+  allowedOrigin?: string;
+  synthesizer?: SpeechSynthesizer;
+  now?: () => number;
+  quietLogs?: boolean;
+}
+
+export async function createLocalMyTurnServer(options?: LocalServerOptions) {
+  const store = new MemoryRoomStore();
+  const synthesizer =
+    options?.synthesizer ??
+    (process.env.AWS_POLLY_ENABLED === 'true'
+      ? createPollySynthesizer()
+      : createLocalMockSynthesizer());
+
+  const sockets = new Set<SocketSubscription>();
+
+  const engine = new MyTurnEngine({
+    store,
+    synthesizer,
+    ...(options?.now ? { now: options.now } : {}),
+    onLog: (entry) => {
+      if (!options?.quietLogs) {
+        console.log(JSON.stringify(entry));
+      }
+    },
+    onEmit: async (roomId: string, emitted: EmittedEvent) => {
+      const room = await store.getRoom(roomId);
+      for (const sub of sockets) {
+        if (sub.roomId !== roomId || sub.ws.readyState !== WebSocket.OPEN) continue;
+
+        if (emitted.audience === 'member') {
+          if (sub.actor.role === 'guest' && sub.actor.member?.memberId === emitted.memberId) {
+            sub.ws.send(JSON.stringify(emitted.event));
+          }
+          continue;
+        }
+
+        if (emitted.event.type === 'STATE' && sub.actor.role === 'guest' && sub.actor.member && room) {
+          const freshMember =
+            (await store.getMember(roomId, sub.actor.member.memberId)) ?? sub.actor.member;
+          const self = await engine.buildPrivateMemberState(room, freshMember);
+          const personalized: ServerEvent = {
+            ...emitted.event,
+            self,
+          };
+          sub.ws.send(JSON.stringify(personalized));
+          continue;
+        }
+
+        sub.ws.send(JSON.stringify(emitted.event));
+      }
+    },
+  });
+
+  const allowedOrigin = options?.allowedOrigin ?? process.env.ALLOWED_ORIGIN ?? '*';
+
+  const httpServer = createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Room-Id');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    try {
+      if (req.method === 'GET' && url.pathname === '/health') {
+        sendJson(res, 200, { ok: true, mode: 'local', v: PROTOCOL_VERSION });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/rooms') {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const result = await engine.createRoom({
+          roomName: typeof body.roomName === 'string' ? body.roomName : undefined,
+          prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        });
+        sendJson(res, 201, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/join') {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const result = await engine.joinRoom(
+          typeof body.roomId === 'string' ? body.roomId : '',
+          typeof body.inviteSecret === 'string' ? body.inviteSecret : '',
+          typeof body.alias === 'string' ? body.alias : '',
+        );
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/commands') {
+        const credential = extractBearer(req);
+        const body = await readJsonBody(req);
+        const result = await engine.executeCommand(credential, body);
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/snapshot') {
+        const credential = extractBearer(req);
+        const roomId =
+          (typeof req.headers['x-room-id'] === 'string' ? req.headers['x-room-id'] : '') ||
+          url.searchParams.get('roomId') ||
+          '';
+        const snapshot = await engine.getSnapshot(roomId, credential);
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname.startsWith('/media/')) {
+        const credential = extractBearer(req);
+        const playbackId = decodeURIComponent(url.pathname.slice('/media/'.length));
+        const roomId =
+          (typeof req.headers['x-room-id'] === 'string' ? req.headers['x-room-id'] : '') ||
+          url.searchParams.get('roomId') ||
+          '';
+        const media = await engine.getMedia(roomId, credential, playbackId);
+        sendJson(res, 200, media, { 'Cache-Control': 'no-store' });
+        return;
+      }
+
+      sendJson(res, 404, { code: 'INVALID' satisfies ErrorCode, message: 'Route not found.' });
+    } catch (err) {
+      if (err instanceof EngineError) {
+        sendJson(res, err.status, { code: err.code, message: err.message });
+        return;
+      }
+      sendJson(res, 500, { code: 'INVALID' satisfies ErrorCode, message: 'Unexpected server error.' });
+    }
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (url.pathname !== '/ws') {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    let subscription: SocketSubscription | null = null;
+    const authTimeout = setTimeout(() => {
+      if (!subscription && ws.readyState === WebSocket.OPEN) {
+        ws.close(4001, 'Authentication timeout');
+      }
+    }, 5000);
+
+    ws.on('message', async (rawData) => {
+      try {
+        const msg = JSON.parse(rawData.toString()) as Record<string, unknown>;
+        if (!subscription && msg.type === 'AUTH') {
+          const roomId = typeof msg.roomId === 'string' ? msg.roomId : '';
+          const credential = typeof msg.credential === 'string' ? msg.credential : '';
+          const actor = await engine.authenticate(roomId, credential);
+          clearTimeout(authTimeout);
+          subscription = { ws, roomId, actor };
+          sockets.add(subscription);
+
+          const snap = await engine.getSnapshot(roomId, credential);
+          ws.send(
+            JSON.stringify({
+              v: PROTOCOL_VERSION,
+              type: 'STATE',
+              revision: snap.state.revision,
+              roomId,
+              state: snap.state,
+              ...(snap.self ? { self: snap.self } : {}),
+            } satisfies ServerEvent),
+          );
+          return;
+        }
+        if (subscription && msg.type === 'PING') {
+          ws.send(JSON.stringify({ type: 'PONG' }));
+        }
+      } catch {
+        ws.close(4003, 'Unauthorized');
+      }
+    });
+
+    ws.on('close', () => {
+      clearTimeout(authTimeout);
+      if (subscription) {
+        sockets.delete(subscription);
+        subscription = null;
+      }
+    });
+  });
+
+  const leaseTimer = setInterval(() => {
+    void engine.expireStaleLeases();
+  }, 500);
+
+  const port = options?.port ?? Number(process.env.PORT ?? 8787);
+  const host = options?.host ?? process.env.HOST ?? '127.0.0.1';
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(port, host, () => resolve());
+  });
+
+  const address = httpServer.address();
+  const actualPort = typeof address === 'object' && address ? address.port : port;
+
+  return {
+    engine,
+    store,
+    port: actualPort,
+    baseUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`,
+    wsUrl: `ws://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}/ws`,
+    async close(): Promise<void> {
+      clearInterval(leaseTimer);
+      for (const sub of sockets) {
+        sub.ws.close();
+      }
+      sockets.clear();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    },
+  };
+}
+
+const isEntrypoint =
+  typeof process !== 'undefined' &&
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  createLocalMyTurnServer()
+    .then((srv) => {
+      console.log(`MyTurn local API listening on ${srv.baseUrl}`);
+    })
+    .catch((err) => {
+      console.error('Failed to start MyTurn local API', err);
+      process.exit(1);
+    });
+}

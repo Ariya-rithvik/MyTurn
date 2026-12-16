@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+.env.*.local
+.aws-sam/
+samconfig.toml
+playwright-report/
+test-results/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
