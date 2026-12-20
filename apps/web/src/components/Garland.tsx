@@ -12,19 +12,19 @@ export function Garland({ lightCount, reducedMotion }: GarlandProps) {
 
   return (
     <div className="garland-bar" aria-label={`Festive garland with ${lightCount} lit ${lightCount === 1 ? 'bulb' : 'bulbs'}`}>
-      <svg className="garland-svg" viewBox="0 0 520 44" aria-hidden="true">
+      {visibleBulbs > 0 && <svg className="garland-svg" viewBox="0 0 520 44" aria-hidden="true">
         <path
           d="M 12 10 Q 130 28 260 12 Q 390 28 508 10"
           fill="none"
-          stroke="#2f6657"
+          stroke="#61a294"
           strokeWidth="3.5"
           strokeLinecap="round"
         />
         {Array.from({ length: visibleBulbs }, (_, index) => {
           const t = (index + 1) / (visibleBulbs + 1);
           const x = 24 + t * span;
-          const wave = Math.sin(t * Math.PI * 2) * 5;
-          const y = 22 + Math.abs(wave);
+          const wave = Math.abs(Math.sin(t * Math.PI * 2));
+          const y = 19 + wave * 8;
           const color = BULB_PALETTE[index % BULB_PALETTE.length]!;
           return (
             <g key={index}>
@@ -39,7 +39,7 @@ export function Garland({ lightCount, reducedMotion }: GarlandProps) {
             </g>
           );
         })}
-      </svg>
+      </svg>}
       <span className="status-pill" data-testid="garland-count">
         {lightCount} {lightCount === 1 ? 'light lit' : 'lights lit'}
       </span>

@@ -4,7 +4,7 @@
 
 ## Prerequisites
 1. Verified AWS account and credentials (`aws sts get-caller-identity`).
-2. Target region `ap-south-1` (verified support for Amazon Polly `Kajal` neural engine with viseme speech marks).
+2. AWS lists [Kajal and Mumbai for neural speech](https://docs.aws.amazon.com/polly/latest/dg/neural-voices.html) and [Node.js 24 for Lambda](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html). Verify both audio and timing output in the target account. Each approved avatar preparation makes two Polly requests.
 3. Budget alert configured in AWS Billing before deploying.
 
 ## Backend Build & Deploy (SAM)
@@ -27,7 +27,8 @@
    - `VITE_TRANSPORT_MODE=aws`
    - `VITE_API_BASE_URL=<HttpApiUrl output from SAM>`
    - `VITE_WS_URL=<WebSocketUrl output from SAM>`
-3. Never place AWS IAM keys or secrets in `VITE_*` variables.
+3. Configure an Amplify rewrite from /join to /index.html with status 200. Test opening the invite in a fresh browser directly.
+4. Never place AWS IAM keys or secrets in `VITE_*` variables.
 
 ## Smoke Test
 1. Open deployed `/` on laptop, start toast, enable sound.

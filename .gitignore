@@ -12,3 +12,17 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+
+apps/web/public/vision/
+__pycache__/
+*.py[cod]
+.env.*
+!.env.example
+*.pem
+*.key
+recordings/
+docs/MyTurn-UI-Kit.zip
+docs/previews/*.wav
+docs/previews/*.mp4
+docs/previews/*.srt
+!docs/previews/MyTurn-local-avatar-demo.mp4

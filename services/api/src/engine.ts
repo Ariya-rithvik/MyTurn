@@ -77,6 +77,8 @@ export interface MyTurnEngineOptions {
   onLog?: (entry: EngineLogEntry) => void;
 }
 
+class RevisionConflict extends Error {}
+
 export class EngineError extends Error {
   readonly code: ErrorCode;
   readonly status: number;
@@ -94,6 +96,7 @@ export class MyTurnEngine {
   private readonly now: () => number;
   private readonly onEmit?: (roomId: string, emitted: EmittedEvent) => void | Promise<void>;
   private readonly onLog?: (entry: EngineLogEntry) => void;
+  private readonly inFlight = new Map<string, { hash: string; result: Promise<CommandResult> }>();
   private readonly roomLocks = new Map<string, Promise<unknown>>();
   private readonly rateBuckets = new Map<string, { count: number; windowStart: number }>();
 
@@ -119,7 +122,17 @@ export class MyTurnEngine {
 
   private withRoomLock<T>(roomId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.roomLocks.get(roomId) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
+    const run = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await fn();
+        } catch (err) {
+          if (!(err instanceof RevisionConflict)) throw err;
+          if (attempt >= 3) throw new EngineError('STALE', 'The room changed. Try again.', 409);
+        }
+      }
+    };
+    const next = prev.then(run, run);
     const tracked = next.then(
       () => {
         if (this.roomLocks.get(roomId) === tracked) {
@@ -460,7 +473,7 @@ export class MyTurnEngine {
     const cmd = parsed.value;
     const actor = await this.authenticate(cmd.roomId, credential);
 
-    if (cmd.kind !== 'RENEW_LEASE' && !this.checkRateLimit(`${cmd.roomId}:${actor.actorKey}`)) {
+    if (cmd.kind !== 'STOP' && cmd.kind !== 'RENEW_LEASE' && !this.checkRateLimit(`${cmd.roomId}:${actor.actorKey}`)) {
       throw new EngineError('RATE_LIMIT', 'Too many actions too quickly. Pause a moment.', 429);
     }
 
@@ -468,6 +481,27 @@ export class MyTurnEngine {
       JSON.stringify({ kind: cmd.kind, turnId: cmd.turnId ?? null, payload: cmd.payload }),
     );
 
+    // Serialize retries of the same request without blocking STOP during synthesis.
+    const key = JSON.stringify([cmd.roomId, actor.actorKey, cmd.requestId]);
+    const pending = this.inFlight.get(key);
+    if (pending) {
+      if (pending.hash !== payloadHash) {
+        throw new EngineError('INVALID', 'Request ID already in use for another command.', 409);
+      }
+      return { ...await pending.result, deduplicated: true };
+    }
+    const result = this.executeOnce(actor, cmd, payloadHash, startedAt);
+    this.inFlight.set(key, { hash: payloadHash, result });
+    try {
+      return await result;
+    } finally {
+      this.inFlight.delete(key);
+    }
+  }
+
+  private async executeOnce(
+    actor: AuthActor, cmd: ClientCommand, payloadHash: string, startedAt: number,
+  ): Promise<CommandResult> {
     const existingReq = await this.store.getRequest(cmd.roomId, actor.actorKey, cmd.requestId);
     if (existingReq) {
       if (existingReq.payloadHash !== payloadHash) {
@@ -607,16 +641,26 @@ export class MyTurnEngine {
     };
   }
 
-  private async clearActivePlaybackAndPermits(room: RoomRecord): Promise<void> {
-    if (room.turnId) {
-      await this.store.cancelPermitsForTurn(room.roomId, room.turnId);
+  // The room revision selects the winner. Only the winner may retire old media
+  // or consume the previous permit. Never cancel a newer permit for this turn.
+  private async commitRoom(room: RoomRecord, next: RoomRecord): Promise<void> {
+    if (!await this.store.updateRoomConditional(room.revision, next)) {
+      throw new RevisionConflict();
     }
-    if (room.activePlayback?.playbackId) {
-      await this.store.deleteMedia(room.roomId, room.activePlayback.playbackId);
+    const oldPlayback = room.activePlayback?.playbackId;
+    if (oldPlayback && oldPlayback !== next.activePlayback?.playbackId) {
+      await this.store.deleteMedia(room.roomId, oldPlayback);
     }
-    if (room.activePermitId) {
-      await this.store.deleteMedia(room.roomId, `prep_${room.activePermitId}`);
+    const id = room.activePermitId;
+    if (id && next.activePermitId !== id) {
+      const permit = await this.store.getPermit(room.roomId, id);
+      if (permit) {
+        const used = next.activePlayback?.mode === 'AVATAR';
+        await this.store.updatePermit({ ...permit, used, cancelled: !used });
+      }
+      await this.store.deleteMedia(room.roomId, `prep_${id}`);
     }
+    if (next.status === 'CLOSED') await this.store.deleteRoomMedia(room.roomId);
   }
 
   private async applySyncCommand(
@@ -642,7 +686,7 @@ export class MyTurnEngine {
       const m = assertGuest();
       if (!m) return null;
       if (room.activeMemberId !== m.memberId) return null;
-      if (cmd.turnId && room.turnId !== cmd.turnId) return null;
+      if (!cmd.turnId || room.turnId !== cmd.turnId) return null;
       return m;
     };
 
@@ -658,7 +702,7 @@ export class MyTurnEngine {
           stageReady: true,
           stageAudioEnabled: payload.audioEnabled,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -682,7 +726,7 @@ export class MyTurnEngine {
           revision: room.revision + 1,
           locked: payload.locked,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -700,8 +744,6 @@ export class MyTurnEngine {
         if (actor.role !== 'host') {
           return this.failCommand(room, actor, 'INVALID', 'Only the host can close the toast.');
         }
-        await this.clearActivePlaybackAndPermits(room);
-        await this.store.deleteRoomMedia(room.roomId);
         const nextRoom: RoomRecord = {
           ...room,
           revision: room.revision + 1,
@@ -716,7 +758,7 @@ export class MyTurnEngine {
           pendingPrepareId: null,
           activePlayback: null,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -769,7 +811,7 @@ export class MyTurnEngine {
           };
         }
 
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -796,7 +838,7 @@ export class MyTurnEngine {
           revision: room.revision + 1,
           queue: room.queue.filter((id) => id !== member.memberId),
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -820,7 +862,7 @@ export class MyTurnEngine {
           revision: room.revision + 1,
           takingMoreTime: true,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -847,7 +889,7 @@ export class MyTurnEngine {
           revision: room.revision + 1,
           treeTaps: [...room.treeTaps, member.memberId],
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -874,17 +916,15 @@ export class MyTurnEngine {
             'Stop character playback before switching to your own voice.',
           );
         }
-        if (room.activePlayback?.playbackId) {
-          await this.store.deleteMedia(room.roomId, room.activePlayback.playbackId);
-        }
         const nextRoom: RoomRecord = {
           ...room,
+          activePermitId: null,
           revision: room.revision + 1,
           turnActivity: 'SPEAKING_SELF',
           takingMoreTime: false,
           activePlayback: null,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -916,6 +956,7 @@ export class MyTurnEngine {
         const turnId = room.turnId!;
         const nextRoom: RoomRecord = {
           ...room,
+          activePermitId: null,
           revision: room.revision + 1,
           turnActivity: 'SHOWING_TEXT',
           takingMoreTime: false,
@@ -929,7 +970,7 @@ export class MyTurnEngine {
             leaseExpiresAt: expiry,
           },
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -1005,6 +1046,9 @@ export class MyTurnEngine {
           );
         }
 
+        if (room.pendingPrepareId || room.activePermitId !== permit.permitId) {
+          return this.failCommand(room, actor, 'CANCELLED', 'Approve this line again.');
+        }
         const preparedMedia = await this.store.getMedia(room.roomId, `prep_${permit.permitId}`);
         if (!preparedMedia) {
           return this.failCommand(
@@ -1021,8 +1065,6 @@ export class MyTurnEngine {
           playbackId,
           expiresAt: now + PLAYBACK_MAX_MS,
         });
-        await this.store.deleteMedia(room.roomId, `prep_${permit.permitId}`);
-        await this.store.updatePermit({ ...permit, used: true });
 
         const expiry = now + Math.min(PLAYBACK_MAX_MS, preparedMedia.durationMs + 10_000);
         const leaseExpiresAt = now + LEASE_TIMEOUT_MS;
@@ -1045,7 +1087,12 @@ export class MyTurnEngine {
           },
         };
 
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        try {
+          await this.commitRoom(room, nextRoom);
+        } catch (err) {
+          if (err instanceof RevisionConflict) await this.store.deleteMedia(room.roomId, playbackId);
+          throw err;
+        }
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -1098,7 +1145,7 @@ export class MyTurnEngine {
             leaseExpiresAt: nextLease,
           },
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -1119,9 +1166,11 @@ export class MyTurnEngine {
         if (!isHost && !isActiveGuest) {
           return this.failCommand(room, actor, 'WRONG_TURN', 'Only the speaker or host can stop playback.');
         }
+        if (!cmd.turnId || cmd.turnId !== room.turnId) {
+          return this.failCommand(room, actor, 'WRONG_TURN', 'This turn has already changed.');
+        }
         const prevPlaybackId = room.activePlayback?.playbackId ?? null;
         const prevTurnId = room.turnId;
-        await this.clearActivePlaybackAndPermits(room);
 
         const nextRoom: RoomRecord = {
           ...room,
@@ -1131,7 +1180,7 @@ export class MyTurnEngine {
           pendingPrepareId: null,
           activePlayback: null,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
 
         const payload = cmd.payload as ClientCommand<'STOP'>['payload'];
         const reason: StopReason = isHost ? 'HOST_CLEAR' : payload.reason ?? 'USER_STOP';
@@ -1176,14 +1225,13 @@ export class MyTurnEngine {
         if (!room.activePlayback || room.activePlayback.playbackId !== payload.playbackId) {
           return this.successCommand(room, actor);
         }
-        await this.store.deleteMedia(room.roomId, payload.playbackId);
         const nextRoom: RoomRecord = {
           ...room,
           revision: room.revision + 1,
           turnActivity: room.activeMemberId ? 'COMPOSING' : 'IDLE',
           activePlayback: null,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
         await this.emit(room.roomId, {
           audience: 'all',
           event: {
@@ -1205,7 +1253,6 @@ export class MyTurnEngine {
         if (!room.activePlayback || room.activePlayback.playbackId !== payload.playbackId) {
           return this.successCommand(room, actor);
         }
-        await this.store.deleteMedia(room.roomId, payload.playbackId);
         const activeMemberId = room.activeMemberId;
         const prevTurnId = room.turnId;
         const nextRoom: RoomRecord = {
@@ -1215,7 +1262,7 @@ export class MyTurnEngine {
           turnActivity: room.activeMemberId ? 'COMPOSING' : 'IDLE',
           activePlayback: null,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
 
         const friendlyMsg =
           payload.code === 'AUDIO_BLOCKED'
@@ -1277,13 +1324,12 @@ export class MyTurnEngine {
         if (!isHostPass && !isActiveGuest) {
           return this.failCommand(room, actor, 'WRONG_TURN', 'It is not your turn right now.');
         }
-        if (isActiveGuest && cmd.turnId && room.turnId !== cmd.turnId) {
+        if (!cmd.turnId || room.turnId !== cmd.turnId) {
           return this.failCommand(room, actor, 'WRONG_TURN', 'Turn already ended.');
         }
 
         const prevPlaybackId = room.activePlayback?.playbackId ?? null;
         const prevTurnId = room.turnId;
-        await this.clearActivePlaybackAndPermits(room);
 
         const promoted = await this.promoteNextFromQueue({
           ...room,
@@ -1294,7 +1340,7 @@ export class MyTurnEngine {
           ...promoted,
           revision: room.revision + 1,
         };
-        await this.store.updateRoomConditional(room.revision, nextRoom);
+        await this.commitRoom(room, nextRoom);
 
         await this.emit(room.roomId, {
           audience: 'all',
@@ -1347,7 +1393,7 @@ export class MyTurnEngine {
       if (now > room.expiresAt || room.status === 'CLOSED') {
         return { kind: 'fail' as const, result: await this.failCommand(room, actor, 'EXPIRED', 'This toast session has ended.') };
       }
-      if (room.activeMemberId !== member.memberId || (cmd.turnId && room.turnId !== cmd.turnId)) {
+      if (room.activeMemberId !== member.memberId || (!cmd.turnId || room.turnId !== cmd.turnId)) {
         return { kind: 'fail' as const, result: await this.failCommand(room, actor, 'WRONG_TURN', 'It is not your turn right now.') };
       }
       if (!room.stageReady) {
@@ -1372,7 +1418,6 @@ export class MyTurnEngine {
       }
 
       const turnId = room.turnId!;
-      await this.store.cancelPermitsForTurn(room.roomId, turnId);
       const permitId = randomId('prm');
       const contentDigest = await computeApprovalDigest({
         actorId: member.memberId,
@@ -1407,7 +1452,7 @@ export class MyTurnEngine {
         activePermitId: permitId,
         pendingPrepareId: permitId,
       };
-      await this.store.updateRoomConditional(room.revision, nextRoom);
+      await this.commitRoom(room, nextRoom);
       await this.emit(room.roomId, {
         audience: 'all',
         event: {
@@ -1445,10 +1490,6 @@ export class MyTurnEngine {
       const failResult = await this.withRoomLock(cmd.roomId, async () => {
         const room = await this.store.getRoom(cmd.roomId);
         if (!room) throw new EngineError('WRONG_ROOM', 'Room does not exist.', 404);
-        const latestPermit = await this.store.getPermit(cmd.roomId, permit.permitId);
-        if (latestPermit && !latestPermit.cancelled) {
-          await this.store.updatePermit({ ...latestPermit, cancelled: true });
-        }
         if (room.pendingPrepareId === permit.permitId && room.turnId === turnId) {
           const nextRoom: RoomRecord = {
             ...room,
@@ -1457,7 +1498,7 @@ export class MyTurnEngine {
             activePermitId: null,
             pendingPrepareId: null,
           };
-          await this.store.updateRoomConditional(room.revision, nextRoom);
+          await this.commitRoom(room, nextRoom);
           await this.emit(room.roomId, {
             audience: 'all',
             event: {
@@ -1524,6 +1565,7 @@ export class MyTurnEngine {
         visemes: synthOutput.visemes,
         durationMs: synthOutput.durationMs,
         source: synthOutput.source,
+        voice: permit.voice,
         expiresAt: latestPermit.expiresAt,
       });
 
@@ -1534,7 +1576,7 @@ export class MyTurnEngine {
         activePermitId: permit.permitId,
         turnActivity: 'COMPOSING',
       };
-      await this.store.updateRoomConditional(room.revision, nextRoom);
+      await this.commitRoom(room, nextRoom);
 
       await this.emit(room.roomId, {
         audience: 'member',
@@ -1600,16 +1642,13 @@ export class MyTurnEngine {
     }
     const expiredPlaybackId = room.activePlayback.playbackId;
     const prevTurnId = room.turnId;
-    if (expiredPlaybackId) {
-      await this.store.deleteMedia(room.roomId, expiredPlaybackId);
-    }
     const nextRoom: RoomRecord = {
       ...room,
       revision: room.revision + 1,
       turnActivity: room.activeMemberId ? 'COMPOSING' : 'IDLE',
       activePlayback: null,
     };
-    await this.store.updateRoomConditional(room.revision, nextRoom);
+    await this.commitRoom(room, nextRoom);
     await this.emit(room.roomId, {
       audience: 'all',
       event: {

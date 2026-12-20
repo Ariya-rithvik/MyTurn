@@ -5,7 +5,8 @@ export const MAX_LINES_PER_GUEST = 6;
 export const MAX_ALIAS_CODEPOINTS = 32;
 export const MAX_ROOM_NAME_CODEPOINTS = 48;
 export const MAX_PROMPT_CODEPOINTS = 140;
-export const MAX_MEMBERS_PER_ROOM = 24;
+export const MAX_MEMBERS_PER_ROOM = 250;
+export const MAX_AGENTS_PER_ROOM = 200;
 export const MAX_MEDIA_BYTES = 340 * 1024;
 
 export const ROOM_TTL_MS = 2 * 60 * 60 * 1000;
@@ -22,6 +23,22 @@ export const DEFAULT_VOICE = 'Kajal' as const;
 
 export const ALLOWED_EXPRESSIONS = ['neutral', 'smiling'] as const;
 export const DEFAULT_EXPRESSION = 'smiling' as const;
+
+export const LIVE_EXPRESSIONS = [
+  'neutral',
+  'smiling',
+  'laughing',
+  'surprised',
+  'frowning',
+  'speaking',
+] as const;
+
+export const LIVE_INPUT_SOURCES = [
+  'camera',
+  'keyboard',
+  'mic',
+  'hybrid',
+] as const;
 
 export const COMMAND_KINDS = [
   'QUEUE',

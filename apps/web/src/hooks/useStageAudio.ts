@@ -66,6 +66,8 @@ export function useStageAudio({
   const [audioSource, setAudioSource] = useState<PlaybackMedia['source'] | null>(null);
   const [audioWarning, setAudioWarning] = useState<string | null>(null);
 
+  const speechRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speechTimeout = useRef<number | undefined>();
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -86,6 +88,13 @@ export function useStageAudio({
 
   const cleanupAudioElement = useCallback(() => {
     stopRaf();
+    window.clearTimeout(speechTimeout.current);
+    const speech = speechRef.current;
+    if (speech) {
+      speech.onstart = speech.onend = speech.onerror = null;
+      speechRef.current = null;
+      window.speechSynthesis.cancel();
+    }
     const audio = audioElRef.current;
     if (audio) {
       audio.onended = null;
@@ -148,7 +157,7 @@ export function useStageAudio({
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return true;
+      if (!AudioCtx) return false;
       const ctx = new AudioCtx();
       if (ctx.state === 'suspended') {
         await ctx.resume();
@@ -179,6 +188,7 @@ export function useStageAudio({
 
   const enableSound = useCallback(async (): Promise<boolean> => {
     setAudioWarning(null);
+    window.speechSynthesis?.getVoices();
     const ok = await playChime();
     if (!ok) {
       setAudioEnabled(false);
@@ -202,11 +212,19 @@ export function useStageAudio({
   }, [sendStageReady]);
 
   const disableSound = useCallback(async () => {
+    const playbackId = currentPlaybackIdRef.current;
+    const sess = stageSessionRef.current;
     stopImmediately();
+    if (playbackId && sess) {
+      void transport.send(sess, {
+        v: PROTOCOL_VERSION, requestId: createReqId(), roomId: sess.roomId,
+        kind: 'FAILED', payload: { playbackId, code: 'AUDIO_BLOCKED', message: 'Stage muted.' },
+      }).catch(() => setAudioWarning('Could not notify the guest. Check the stage connection.'));
+    }
     setAudioEnabled(false);
     setChimeStatus('idle');
     await sendStageReady(false);
-  }, [sendStageReady, stopImmediately]);
+  }, [sendStageReady, stopImmediately, transport]);
 
   // Announce stage display readiness when stage session connects
   useEffect(() => {
@@ -218,10 +236,7 @@ export function useStageAudio({
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
-        stopImmediately();
-        setAudioEnabled(false);
-        setChimeStatus('idle');
-        void sendStageReady(false);
+        void disableSound();
       }
     };
     const onPageHide = () => {
@@ -234,7 +249,7 @@ export function useStageAudio({
       window.removeEventListener('pagehide', onPageHide);
       stopImmediately();
     };
-  }, [sendStageReady, stopImmediately]);
+  }, [disableSound, stopImmediately]);
 
   // Mute preference changes
   useEffect(() => {
@@ -247,6 +262,8 @@ export function useStageAudio({
   useEffect(() => {
     if (connectionStatus === 'reconnecting' || connectionStatus === 'disconnected' || connectionStatus === 'closed') {
       stopImmediately();
+      setAudioEnabled(false);
+      setChimeStatus('idle');
     }
   }, [connectionStatus, stopImmediately]);
 
@@ -255,7 +272,7 @@ export function useStageAudio({
     if (!activePlayback || activePlayback.mode !== 'AVATAR') {
       return;
     }
-    const msLeft = Math.max(250, activePlayback.leaseExpiresAt - Date.now() + 150);
+    const msLeft = Math.max(0, activePlayback.leaseExpiresAt - Date.now());
     const timer = setTimeout(() => {
       stopImmediately('Control paused because the speaker phone disconnected.');
       onClearedByWatchdog?.('LEASE_EXPIRED');
@@ -281,7 +298,8 @@ export function useStageAudio({
     }
     handledPlaybackIdsRef.current.add(playbackId);
 
-    if (!audioEnabled || muted) {
+    if (!audioEnabled || muted || document.hidden || connectionStatus !== 'connected' ||
+        activePlayback.leaseExpiresAt <= Date.now()) {
       void transport.send(sess, {
         v: PROTOCOL_VERSION,
         requestId: createReqId(),
@@ -315,11 +333,6 @@ export function useStageAudio({
         visemesRef.current = visemes;
         setHasTimedVisemes(visemes.length > 0);
 
-        const audio = audioElRef.current ?? new Audio();
-        audioElRef.current = audio;
-        const url = base64ToBlobUrl(media.audioBase64, media.mimeType);
-        blobUrlRef.current = url;
-        audio.src = url;
 
         const finishPlayback = () => {
           if (myGen !== generationRef.current) return;
@@ -350,6 +363,42 @@ export function useStageAudio({
           });
         };
 
+        if (media.source === 'browser-speech') {
+          const lang = media.voice === 'Joanna' ? 'en-US' : 'en-IN';
+          const voices = window.speechSynthesis?.getVoices().filter(v => v.localService) ?? [];
+          const voice = voices.find(v => v.lang === lang && /Heera|Zira/.test(v.name))
+            ?? voices.find(v => v.lang === lang);
+          if (!voice || document.hidden) {
+            failPlayback('SPEECH_UNAVAILABLE', 'This stage has no matching offline voice. Try another voice or share a caption.');
+            return;
+          }
+          const line = new SpeechSynthesisUtterance(activePlayback.caption);
+          speechRef.current = line;
+          line.voice = voice;
+          line.lang = voice.lang;
+          line.onstart = () => {
+            if (myGen !== generationRef.current) return;
+            window.clearTimeout(speechTimeout.current);
+            setIsPlaying(true);
+            void transport.send(sess, {
+              v: PROTOCOL_VERSION, requestId: createReqId(), roomId: sess.roomId,
+              kind: 'STARTED', payload: { playbackId },
+            }).catch(() => stopImmediately('Stage disconnected.'));
+          };
+          line.onend = finishPlayback;
+          line.onerror = () => failPlayback('SPEECH_UNAVAILABLE', 'Device speech failed. Share a caption instead.');
+          speechTimeout.current = window.setTimeout(() => {
+            failPlayback('AUDIO_BLOCKED', 'Speech did not start. Check stage sound or share a caption.');
+          }, 4000);
+          window.speechSynthesis.speak(line);
+          return;
+        }
+
+        const audio = audioElRef.current ?? new Audio();
+        audioElRef.current = audio;
+        const url = base64ToBlobUrl(media.audioBase64, media.mimeType);
+        blobUrlRef.current = url;
+        audio.src = url;
         audio.onended = finishPlayback;
         audio.onpause = () => {
           setMouthPose('rest');
@@ -372,10 +421,7 @@ export function useStageAudio({
         };
 
         await audio.play();
-        if (myGen !== generationRef.current) {
-          cleanupAudioElement();
-          return;
-        }
+        if (myGen !== generationRef.current) return;
         setIsPlaying(true);
         if (visemes.length > 0) {
           rafRef.current = requestAnimationFrame(tick);
@@ -420,6 +466,7 @@ export function useStageAudio({
     activePlayback,
     audioEnabled,
     cleanupAudioElement,
+    connectionStatus,
     muted,
     stageSession,
     stopImmediately,

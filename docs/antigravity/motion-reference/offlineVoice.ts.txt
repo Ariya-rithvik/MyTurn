@@ -1,0 +1,135 @@
+import {convertVoice} from './localInference.js';
+import {alignMarks,articulation,hintAt,outputTime,type MotionRef,type PhonemeMark} from './speechMotion.js';
+import type { MouthPose } from '@myturn/protocol';
+
+let context: AudioContext | undefined;
+let worker: Worker | undefined;
+
+// Call in the initial trusted click, before gaze events can drive playback.
+export function unlockVoice() {
+  try {
+    context ??= new AudioContext();
+    if (context.state !== 'running') void context.resume().catch(()=>{});
+  } catch { /* Captions remain available. */ }
+}
+
+export function releaseVoice() {
+  worker?.terminate();
+  worker=undefined;
+  void context?.close().catch(()=>{});
+  context=undefined;
+}
+
+export async function decodePhrase(blob:Blob){
+  if(!blob.size||blob.size>16_000_000)throw Error('Choose a recording under 16 MB.');
+  unlockVoice();
+  if(!context)throw Error('Audio is unavailable.');
+  const decoded=await context.decodeAudioData(await blob.arrayBuffer());
+  if(decoded.duration>60||decoded.duration<.15)throw Error('Use a clip between 0.15 and 60 seconds.');
+  const mono=new Float32Array(decoded.length);
+  for(let c=0;c<decoded.numberOfChannels;c++){
+    const track=decoded.getChannelData(c);
+    for(let i=0;i<mono.length;i++)mono[i]=mono[i]!+track[i]!/decoded.numberOfChannels;
+  }
+  if(!mono.some(x=>Math.abs(x)>.009))throw Error('Recording is silent.');
+  return {samples:mono,sampleRate:decoded.sampleRate};
+}
+export type Recording=Awaited<ReturnType<typeof decodePhrase>>;
+
+export function speakOffline(text:string, language:'ta'|'en-us'|'neural', rate:number, hooks:{
+  reference?:Float32Array|null; motion?:MotionRef; recording?:Recording|undefined;
+  start:()=>void; pose:(p:MouthPose)=>void; finish:(failed:boolean)=>void;
+}) {
+  if(!hooks.recording&&language==='neural' && text.trim().length>160){
+    const line=text.trim();
+    const cut=Math.max(1,line.slice(0,160).search(/[.!?] +(?=[^.!?]*$)/)+1);
+    const split=cut>1?cut:line.lastIndexOf(' ',160)>0?line.lastIndexOf(' ',160):160;
+    let cancelled=false;
+    let cancel:()=>void=()=>{};
+    cancel=speakOffline(line.slice(0,split),language,rate,{...hooks,finish:failed=>{
+      if(cancelled||failed)hooks.finish(failed);
+      else {hooks.pose('rest');cancel=speakOffline(line.slice(split).trim(),language,rate,hooks);}
+    }});
+    return ()=>{cancelled=true;cancel();};
+  }
+  unlockVoice();
+  const conversion=new AbortController();
+  const audio=context;
+  let source:AudioBufferSourceNode|undefined;
+  let raf=0, ended=false, pending=true;
+  let deadline=window.setTimeout(()=>finish(true),45000);
+  function finish(failed=false) {
+    if (ended) return;
+    ended=true;conversion.abort();
+    clearTimeout(deadline);
+    cancelAnimationFrame(raf);
+    if (hooks.motion)hooks.motion.current=null;
+    if (!hooks.recording&&worker) {
+      worker.onmessage=worker.onerror=null;
+      if(pending || failed) {worker.terminate(); worker=undefined;}
+    }
+    if(source){source.onended=null;source.stop();source.disconnect();}
+    hooks.finish(failed);
+  }
+  try {
+    if(!audio) throw Error();
+    async function play(data:{samples:Float32Array;sampleRate:number;marks:PhonemeMark[];guide?:Float32Array;failed?:boolean}){
+      if(ended)return;
+      try{
+        if(data.failed)throw Error();
+        if(!audio)throw Error();
+        if(hooks.reference&&!hooks.recording&&language==='neural'){
+          const n=data.samples.length;
+          data.samples=await convertVoice(data.samples,hooks.reference,conversion.signal);
+          if(ended)return;
+          if(!data.guide)for(const mark of data.marks)mark[0]*=data.samples.length/n;
+        }
+        const marks=data.guide?alignMarks(data.marks,data.guide,data.samples,data.sampleRate):data.marks;
+        await audio.resume();
+        if(ended)return;
+        const buffer=audio.createBuffer(1,data.samples.length,data.sampleRate);
+        buffer.getChannelData(0).set(data.samples);
+        source=audio.createBufferSource();
+        source.buffer=buffer;
+        source.connect(audio.destination);
+        const origin=audio.currentTime;
+        const clock=audio;
+        source.onended=()=>{
+          if(ended)return;
+          // The render graph can end before the output device drains its buffer.
+          const tail=Math.min(1,origin+buffer.duration-outputTime(clock));
+          clearTimeout(deadline);
+          if(tail>0)deadline=window.setTimeout(()=>finish(),tail*1000);
+          else finish();
+        };
+        source.start(origin);
+        pending=false;
+        clearTimeout(deadline);
+        deadline=window.setTimeout(()=>finish(true),buffer.duration*1000+3000);
+        hooks.start();
+        let previous:MouthPose|undefined;
+        let last=-Infinity;
+        const draw=()=>{
+          if(ended)return;
+          // Keep the playhead monotonic during the transition to device timestamps.
+          last=Math.max(last,outputTime(clock)-origin);
+          const time=last<0?last:last+.020;
+          const hint=hintAt(marks,time*1000,language==='neural');
+          const motion=articulation(data.samples,data.sampleRate,time,hint);
+          if(hooks.motion)hooks.motion.current=motion;
+          if(previous!==motion.mouth){hooks.pose(motion.mouth);previous=motion.mouth;}
+          raf=requestAnimationFrame(draw);
+        };
+        draw();
+      }catch{finish(true);}
+    };
+    if(hooks.recording)void play({...hooks.recording,marks:[]});
+    else {
+      worker ??= new Worker('/speech-worker.js',{type:'module'});
+      worker.onerror=()=>finish(true);
+      worker.onmessage=({data})=>void play(data);
+      worker.postMessage({text,language,rate});
+    }
+  }catch{finish(true);}
+  return ()=>finish();
+}

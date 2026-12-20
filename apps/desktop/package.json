@@ -1,0 +1,13 @@
+{
+  "name": "myturn-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lightweight Electron shell providing OS-level global hotkeys (Alt+1..9, F9) and an optional always-on-top mini-bar for MyTurn.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

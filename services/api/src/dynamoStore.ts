@@ -205,11 +205,11 @@ export class DynamoRoomStore implements RoomStore {
       new PutCommand({
         TableName: this.tableName,
         Item: {
+          ...media,
           pk: this.pk(media.roomId),
           sk: `MEDIA#${media.playbackId}`,
           entityType: 'MEDIA',
           ttlEpoch: this.ttl(media.expiresAt),
-          ...media,
         },
       }),
     );
@@ -226,7 +226,9 @@ export class DynamoRoomStore implements RoomStore {
         ConsistentRead: true,
       }),
     );
-    return (res.Item as (PlaybackMedia & { expiresAt: number }) | undefined) ?? null;
+    if (!res.Item) return null;
+    const { pk, sk, entityType, ttlEpoch, ...media } = res.Item;
+    return media as PlaybackMedia & { expiresAt: number };
   }
 
   async deleteMedia(roomId: string, playbackId: string): Promise<void> {

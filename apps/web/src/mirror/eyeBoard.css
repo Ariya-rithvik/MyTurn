@@ -1,0 +1,38 @@
+.mirror-dialog:has(.eye-active){width:min(96vw,1350px);max-height:98dvh}
+.mirror-dialog:has(.eye-active) .close-mirror,
+.eye-active .mirror-header,.eye-active .mirror-tools,.eye-active .mirror-main>:not(.mirror-scene),
+.eye-active .mirror-scene>:is(.mirror-telemetry-badge,.mirror-state,.self-view){display:none}
+.mirror-dialog .mirror.eye-active{position:relative;display:block;padding:clamp(.55rem,1.5vw,1.25rem)}
+.mirror-dialog .eye-active .mirror-main{position:absolute;top:1rem;right:1rem;width:clamp(108px,19%,228px)}
+.mirror-dialog .eye-active .mirror-scene{height:clamp(82px,18vh,154px)}
+.eye-board{display:grid;gap:.8rem;grid-template-rows:auto auto auto minmax(225px,1fr) auto;min-height:80dvh}
+.eye-options,.eye-shortcuts{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem}
+.eye-options,.eye-draft{margin-right:max(22%,120px)}
+.eye-board button,.eye-board select{border:1px solid #518194;color:#f6fffc;background:#133d51;border-radius:12px;cursor:pointer;font:inherit;min-height:44px;padding:.55rem .85rem}
+.eye-board button[aria-pressed=true],.eye-shortcuts button:last-child{background:#ffc878;color:#132531;font-weight:700}
+.eye-board button:focus-visible,.eye-board select:focus-visible{outline:4px solid #fff;outline-offset:2px}
+.eye-board button:disabled{opacity:.55}
+.eye-draft{border:1px solid #40606e;border-radius:15px;padding:.65rem 1rem;background:#061d2c}
+.eye-draft strong{color:#8ce2cc;font-size:.9rem}
+.eye-draft div{font-size:clamp(1.1rem,2.3vw,2rem);max-height:15dvh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+.eye-note{font-size:clamp(1rem,1.6vw,1.4rem);text-align:center;color:#ffdd9a}
+.eye-sides{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12%;align-items:stretch}
+.eye-sides .eye-key{position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:.75rem;border-radius:22px;border:3px solid #4c8999;overflow:hidden;line-height:1.4;overflow-wrap:anywhere}
+.eye-key b{font-size:clamp(1.35rem,3.4vw,3.25rem)}
+.eye-key small{color:#b4dedf;font-size:clamp(.94rem,1.5vw,1.42rem)}
+.eye-key i{position:absolute;bottom:0;left:0;background:#ffcd72;height:12px}
+.eye-sides button[data-active=true]{border-color:#ffce76;background:#195757;box-shadow:inset 0 0 0 3px #ffce76}
+.eye-center,.eye-target{color:#ffce76;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:2rem}
+.eye-target{font-size:4rem}
+.eye-shortcuts{justify-content:center}
+.eye-shortcuts button{flex:auto}
+@media(max-width:700px){
+  .eye-options{font-size:.82rem;margin-right:112px}
+  .eye-options button,.eye-options select{padding:.34rem .5rem;min-height:40px}
+  .eye-draft{margin-right:0}
+  .eye-board{gap:.55rem}
+  .eye-sides .eye-key{padding:.45rem}
+  .eye-key b{font-size:1.1rem}
+  .eye-center{font-size:1.35rem}
+  .eye-shortcuts button{padding:.45rem;font-size:.92rem}
+}

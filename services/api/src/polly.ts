@@ -12,11 +12,11 @@ export interface SynthesisInput {
 }
 
 export interface SynthesisOutput {
-  mimeType: 'audio/mpeg' | 'audio/wav';
+  mimeType: 'audio/mpeg' | 'audio/wav' | 'text/plain';
   audioBase64: string;
   visemes: VisemeMark[];
   durationMs: number;
-  source: 'aws-polly' | 'local-mock';
+  source: 'aws-polly' | 'browser-speech' | 'local-mock';
 }
 
 export interface SpeechSynthesizer {
@@ -84,7 +84,7 @@ export function createPollySynthesizer(options?: {
       const [audioRes, marksRes] = await Promise.all([audioPromise, marksPromise]);
       const audioBuf = await streamToBuffer(audioRes.AudioStream);
 
-      if (audioBuf.length === 0 || audioBuf.length > MAX_MEDIA_BYTES) {
+      if (audioBuf.length === 0 || audioBuf.length > 240 * 1024) {
         throw new Error('SPEECH_UNAVAILABLE');
       }
 
@@ -92,7 +92,8 @@ export function createPollySynthesizer(options?: {
       if (marksRes?.AudioStream) {
         try {
           const marksBuf = await streamToBuffer(marksRes.AudioStream);
-          visemes = parseVisemeMarksJsonl(marksBuf.toString('utf8'));
+          // Reserve space for DynamoDB attribute overhead alongside the base64 audio.
+          if (marksBuf.length <= 32 * 1024) visemes = parseVisemeMarksJsonl(marksBuf.toString('utf8'));
         } catch {
           // If speech marks fail, allow audio playback with static talking indicator.
           visemes = [];

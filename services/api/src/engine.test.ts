@@ -2,11 +2,15 @@ import { PollyClient, SynthesizeSpeechCommand } from '@aws-sdk/client-polly';
 import {
   computeApprovalDigest,
   LEASE_TIMEOUT_MS,
+  neutral,
   PROTOCOL_VERSION,
+  type Motion,
   type ServerEvent,
 } from '@myturn/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import { EngineError, MyTurnEngine, type EmittedEvent } from './engine.js';
+import { createLocalMyTurnServer } from './localServer.js';
 import { MemoryRoomStore } from './memoryStore.js';
 import { createLocalMockSynthesizer, createPollySynthesizer } from './polly.js';
 
@@ -33,6 +37,74 @@ function makeTestHarness(options?: { delayMs?: number; startNow?: number }) {
 }
 
 describe('MyTurnEngine state machine and security boundaries', () => {
+  it('does not publish a rejected write and rechecks a competing turn', async () => {
+    const { engine, store, emitted } = makeTestHarness();
+    const room = await engine.createRoom();
+    const a = await engine.joinRoom(room.roomId, room.guestInviteSecret, 'Asha');
+    const base = { v: 1, roomId: room.roomId, payload: {} };
+    const queued = await engine.executeCommand(a.memberCredential, {
+      ...base, requestId: 'queue-test', kind: 'QUEUE',
+    });
+    const saved = store.updateRoomConditional.bind(store);
+    vi.spyOn(store, 'updateRoomConditional').mockImplementationOnce(async revision => {
+      const current = (await store.getRoom(room.roomId))!;
+      await saved(revision, { ...current, revision: revision + 1, turnId: 'new-turn' });
+      return false;
+    });
+    emitted.length = 0;
+    const outcome = await engine.executeCommand(a.memberCredential, {
+      ...base, requestId: 'late-caption', turnId: queued.state.turnId,
+      kind: 'SHOW_TEXT', payload: { text: 'Should stay private', expression: 'neutral' },
+    });
+    expect(outcome.error?.code).toBe('WRONG_TURN');
+    expect(emitted.some(e => e.event.type === 'PLAYBACK')).toBe(false);
+  });
+
+  it('rejects expired approvals before dispatch', async () => {
+    const { engine, advanceTime, emitted } = makeTestHarness();
+    const room = await engine.createRoom();
+    const guest = await engine.joinRoom(room.roomId, room.guestInviteSecret, 'Jo');
+    const base = { v: 1, roomId: room.roomId };
+    await engine.executeCommand(room.displayCredential, {
+      ...base, requestId: 'ready-stage', kind: 'STAGE_READY', payload: { audioEnabled: true },
+    });
+    const queued = await engine.executeCommand(guest.memberCredential, {
+      ...base, requestId: 'queue-me', kind: 'QUEUE', payload: {},
+    });
+    const turnId = queued.state.turnId;
+    const prepared = await engine.executeCommand(guest.memberCredential, {
+      ...base, turnId, requestId: 'prep-expire', kind: 'PREPARE',
+      payload: { text: 'One line', voice: 'Kajal', expression: 'neutral' },
+    });
+    const { permitId, contentDigest } = prepared.self!.activePermit!;
+    advanceTime(31000);
+    const result = await engine.executeCommand(guest.memberCredential, {
+      ...base, turnId, requestId: 'play-expired', kind: 'PLAY', payload: { permitId, contentDigest },
+    });
+    expect(result.error?.code).toBe('EXPIRED');
+    expect(emitted.some(e => e.event.type === 'PLAYBACK')).toBe(false);
+  });
+
+  it('coalesces concurrent retries and rejects stale control commands', async () => {
+    const { engine } = makeTestHarness();
+    const room = await engine.createRoom();
+    const { memberCredential } = await engine.joinRoom(room.roomId, room.guestInviteSecret, 'Jo');
+    const base = { v: 1, roomId: room.roomId, payload: {} };
+    const queue = { ...base, kind: 'QUEUE', requestId: 'queue-once' };
+    const [first, retry] = await Promise.all([
+      engine.executeCommand(memberCredential, queue),
+      engine.executeCommand(memberCredential, queue),
+    ]);
+    expect(retry).toEqual({ ...first, deduplicated: true });
+    for (const kind of ['STOP', 'PASS', 'FINISH', 'SAY_SELF']) {
+      const result = await engine.executeCommand(memberCredential, {
+        ...base, kind, requestId: 'late-' + kind, turnId: 'obsolete-turn',
+      });
+      expect(result.error?.code).toBe('WRONG_TURN');
+      expect(result.state.turnId).toBe(first.state.turnId);
+    }
+  });
+
   it('enforces queue FIFO, deduplicates requestId, and rejects payload reuse', async () => {
     const { engine } = makeTestHarness();
     const room = await engine.createRoom();
@@ -232,6 +304,7 @@ describe('MyTurnEngine state machine and security boundaries', () => {
       v: PROTOCOL_VERSION,
       requestId: 'stop-fast',
       roomId: room.roomId,
+      turnId: q.state.turnId!,
       kind: 'STOP',
       payload: { reason: 'USER_STOP' },
     });
@@ -361,5 +434,107 @@ describe('MyTurnEngine state machine and security boundaries', () => {
     expect(res.mimeType).toBe('audio/mpeg');
     expect(res.visemes).toEqual([]);
     expect((mockClient.send as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(2);
+  });
+
+  it('fans out live mouth, expression, spoken word, and movement to 200 concurrent agents', async () => {
+    const srv = await createLocalMyTurnServer({ port: 0, host: '127.0.0.1', quietLogs: true });
+    const agentSockets: WebSocket[] = [];
+    let speakerWs: WebSocket | null = null;
+    try {
+      const room = await srv.engine.createRoom({ roomName: '200 Agents Room' });
+      const speaker = await srv.engine.joinRoom(room.roomId, room.guestInviteSecret, 'Speaker');
+      const queued = await srv.engine.executeCommand(speaker.memberCredential, {
+        v: PROTOCOL_VERSION,
+        requestId: 'q-speaker',
+        roomId: room.roomId,
+        kind: 'QUEUE',
+        payload: {},
+      });
+      const turnId = queued.state.turnId!;
+
+      // Connect 200 concurrent agent WebSocket subscribers
+      const receivedByAgent = Array.from({ length: 200 }, () => [] as Motion[]);
+      await Promise.all(
+        Array.from({ length: 200 }, (_, idx) => new Promise<void>((resolve, reject) => {
+          const ws = new WebSocket(srv.wsUrl);
+          agentSockets.push(ws);
+          ws.on('error', reject);
+          ws.on('open', () => {
+            ws.send(JSON.stringify({
+              type: 'AUTH',
+              roomId: room.roomId,
+              credential: room.displayCredential,
+              subscribeMotion: true,
+              agentId: `agent-${idx + 1}`,
+            }));
+          });
+          ws.on('message', (raw) => {
+            const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+            if (parsed.type === 'STATE') {
+              resolve();
+            } else if (parsed.type === 'MOTION') {
+              receivedByAgent[idx]!.push(parsed as unknown as Motion);
+            }
+          });
+        })),
+      );
+
+      // Connect speaker socket and wait for initial STATE
+      speakerWs = await new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(srv.wsUrl);
+        ws.on('error', reject);
+        ws.on('open', () => {
+          ws.send(JSON.stringify({
+            type: 'AUTH',
+            roomId: room.roomId,
+            credential: speaker.memberCredential,
+          }));
+        });
+        ws.on('message', (raw) => {
+          const parsed = JSON.parse(raw.toString()) as { type?: string };
+          if (parsed.type === 'STATE') resolve(ws);
+        });
+      });
+
+      const statsRes = await fetch(`${srv.baseUrl}/agents?roomId=${encodeURIComponent(room.roomId)}`, {
+        headers: { Authorization: `Bearer ${room.hostCredential}` },
+      });
+      expect(statsRes.status).toBe(200);
+      const stats = (await statsRes.json()) as { agentSubscribers: number };
+      expect(stats.agentSubscribers).toBe(200);
+
+      const frame: Motion = {
+        type: 'MOTION',
+        turnId,
+        seq: 1,
+        pose: { face: { ...neutral, smile: 0.7, jaw: 0.6 }, hands: [] },
+        live: {
+          mouthPose: 'open',
+          expression: 'smiling',
+          text: 'Cheers everyone',
+          spokenWord: 'everyone',
+          utteranceId: 'utt_200_1',
+          predictedWord: 'cheers',
+          predictedConfidence: 0.91,
+          inputSource: 'hybrid',
+          speaking: true,
+        },
+      };
+      speakerWs.send(JSON.stringify(frame));
+
+      await vi.waitFor(() => {
+        const delivered = receivedByAgent.filter((list) => list.length === 1).length;
+        expect(delivered).toBe(200);
+      }, { timeout: 5000 });
+
+      expect(receivedByAgent[0]![0]?.live?.mouthPose).toBe('open');
+      expect(receivedByAgent[199]![0]?.live?.expression).toBe('smiling');
+      expect(receivedByAgent[199]![0]?.live?.spokenWord).toBe('everyone');
+      expect(receivedByAgent[199]![0]?.live?.predictedWord).toBe('cheers');
+    } finally {
+      speakerWs?.close();
+      for (const ws of agentSockets) ws.close();
+      await srv.close();
+    }
   });
 });

@@ -2,8 +2,8 @@ import type { ConnectionStatus, TransportMode } from '@myturn/protocol';
 
 export interface StatusBadgeProps {
   mode: TransportMode;
-  connectionStatus: ConnectionStatus;
-  audioSource?: 'aws-polly' | 'local-mock' | 'fixture-mock' | null;
+  connectionStatus?: ConnectionStatus;
+  audioSource?: 'aws-polly' | 'browser-speech' | 'local-mock' | 'fixture-mock' | null;
 }
 
 export function StatusBadge({ mode, connectionStatus, audioSource }: StatusBadgeProps) {
@@ -11,8 +11,8 @@ export function StatusBadge({ mode, connectionStatus, audioSource }: StatusBadge
     mode === 'fixture'
       ? 'Fixture mode (demo)'
       : mode === 'local'
-        ? 'Local server (mock audio)'
-        : 'AWS Live';
+        ? 'Local server'
+        : 'AWS';
 
   const statusLabel =
     connectionStatus === 'connected'
@@ -44,13 +44,12 @@ export function StatusBadge({ mode, connectionStatus, audioSource }: StatusBadge
       <span className={pillClass} data-testid="mode-badge">
         {modeLabel}
       </span>
-      <span className="status-pill" data-testid="connection-badge">
+      {connectionStatus && <span className="status-pill" data-testid="connection-badge">
         <span className={dotClass} aria-hidden="true" />
         {statusLabel}
-      </span>
-      {audioSource && audioSource !== 'aws-polly' && (
-        <span className="status-pill status-pill--warn">Mock voice active</span>
-      )}
+      </span>}
+      {audioSource && <span className="status-pill">{audioSource === 'browser-speech'
+        ? 'Device voice' : audioSource === 'aws-polly' ? 'Amazon Polly' : 'Test tone'}</span>}
     </div>
   );
 }

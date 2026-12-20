@@ -18,6 +18,18 @@ export class MemoryRoomStore implements RoomStore {
   private readonly media = new Map<string, PlaybackMedia & { expiresAt: number }>();
   private readonly requests = new Map<string, RequestRecord>();
 
+  // Mirror DynamoDB expiry in long-running local sessions.
+  sweep(now: number): void {
+    for (const [id, room] of this.rooms) {
+      if (now > room.expiresAt) this.rooms.delete(id);
+    }
+    for (const records of [this.members, this.permits, this.requests, this.media]) {
+      for (const [key, item] of records) {
+        if (now > item.expiresAt || !this.rooms.has(item.roomId)) records.delete(key);
+      }
+    }
+  }
+
   async createRoom(room: RoomRecord): Promise<void> {
     if (this.rooms.has(room.roomId)) {
       throw new Error('ROOM_EXISTS');

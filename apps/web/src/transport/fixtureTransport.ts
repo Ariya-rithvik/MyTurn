@@ -4,6 +4,7 @@ import {
   DEFAULT_PROMPT,
   DEFAULT_ROOM_NAME,
   DEFAULT_VOICE,
+  isMotion,
   LEASE_TIMEOUT_MS,
   PERMIT_TTL_MS,
   PLAYBACK_MAX_MS,
@@ -24,6 +25,7 @@ import {
   type ErrorCode,
   type ExpressionId,
   type JoinRoomResult,
+  type Motion,
   type PlaybackMedia,
   type PrivateMemberState,
   type PublicRoomState,
@@ -105,6 +107,7 @@ interface Subscriber {
   session: ClientSession;
   onEvent: (event: ServerEvent) => void;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
+  onMotion?: ((frame: Motion) => void) | undefined;
 }
 
 export const FIXTURE_EXAMPLE_EVENTS: Record<ServerEvent['type'], ServerEvent> = {
@@ -458,8 +461,8 @@ export function createFixtureTransportWithControls(
       };
     },
 
-    connect(session, onEvent, onStatus) {
-      const sub: Subscriber = { roomId: session.roomId, session, onEvent, onStatus };
+    connect(session, onEvent, onStatus, onMotion) {
+      const sub: Subscriber = { roomId: session.roomId, session, onEvent, onStatus, onMotion };
       subscribers.add(sub);
       onStatus?.(options.simulateDisconnect ? 'disconnected' : 'connected');
       const room = rooms.get(session.roomId);
@@ -479,6 +482,23 @@ export function createFixtureTransportWithControls(
       return () => {
         subscribers.delete(sub);
       };
+    },
+
+    sendMotion(session, frame) {
+      if (options.simulateDisconnect || !isMotion(frame)) return false;
+      const room = rooms.get(session.roomId);
+      if (!room || room.status !== 'OPEN' || Date.now() > room.expiresAt) return false;
+      const member = session.role === 'guest' ? findMemberBySession(room, session) : null;
+      if (!member || room.activeMemberId !== member.memberId || room.turnId !== frame.turnId) {
+        return false;
+      }
+      for (const sub of subscribers) {
+        if (sub.roomId === room.roomId && sub.session.role === 'stage' &&
+            sub.session.credential === room.displayCredential) {
+          sub.onMotion?.(frame);
+        }
+      }
+      return true;
     },
 
     async send<K extends CommandKind>(

@@ -1,0 +1,58 @@
+.tavus-studio{display:grid;gap:18px;padding:clamp(16px,3vw,30px);background:linear-gradient(145deg,#123c50,#081e30);color:#edf7fa;line-height:1.45}
+.tavus-studio header,.tv-commands{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.tv-kicker{display:flex;align-items:center;gap:6px;color:#9ae8cd;font-weight:600;font-size:14px}
+.tavus-studio h2,.tavus-studio h3,.tavus-studio p{margin:0}
+.tavus-studio h2{font-size:clamp(23px,3vw,32px)}
+.tavus-studio h3{font-size:19px;color:#fff}
+.tv-layout{display:grid;grid-template-columns:1.6fr 1fr;gap:18px}
+.tv-preview{position:relative;display:grid;place-items:center;background:radial-gradient(ellipse at top,#234b5b,#041727);border-radius:18px;min-height:310px;overflow:hidden;border:1px solid #93d8d43d}
+.tv-idle{display:grid;text-align:center;justify-items:center;gap:12px;padding:32px;max-width:380px;color:#bddae2}
+.tv-idle b{font-size:20px;color:#fff}
+.tv-tag{position:absolute;top:12px;left:12px;background:#051b29df;color:#bdf7de;border-radius:20px;padding:6px 13px;font-size:14px;font-variant-numeric:tabular-nums}
+.tv-options,.tv-draft{display:grid;gap:10px;align-content:center;min-width:0}
+.tv-motion{display:grid;gap:18px;grid-template-columns:1.6fr minmax(0,1fr);align-items:center;padding:18px;background:#061d2f99;border:1px solid #93d8d43d;border-radius:16px}
+.tv-motion small{font-weight:500;font-size:13px;color:#fad69a}
+.tv-motion p,.tv-motion label{display:block;font-size:14px;color:#c0dce6;margin-top:5px}
+.tv-motion p[role=status]{font-weight:600;color:#9ae8cd}
+.tv-motion input{display:block;max-width:100%;margin:8px 0;accent-color:#9ae8cd}
+.tv-motion input[type=range]{width:100%;min-height:26px}
+.tv-motion input::file-selector-button{padding:11px;border-radius:8px;border:none;color:#072334;background:#a0e5d1;cursor:pointer}
+.tv-levels{display:flex;gap:12px;margin:4px 0 10px}
+.tv-levels label{min-width:0;flex:1}
+.tv-levels meter{display:block;width:100%;height:16px}
+.tv-motion button{margin:4px 6px 4px 0}
+@media(max-width:740px){.tv-motion{grid-template-columns:minmax(0,1fr)}}
+.tv-options p,.tv-draft small,.tv-check{font-size:14px;color:#c0dce6;overflow-wrap:anywhere}
+.tavus-studio a{color:#ffdb94}
+.tv-options [role=status]{color:#fed19a}
+.tv-options [role=status]:empty{display:none}
+.tavus-studio select,.tavus-studio textarea{background:#061f30;border:1px solid #598195;border-radius:10px;color:white;font:inherit;display:block;width:100%;padding:10px;min-width:0;resize:vertical}
+.tv-check input{margin-right:8px;accent-color:#94e2cf;width:17px;height:17px}
+.tavus-studio .btn{min-height:44px;padding:9px 15px}
+.tavus-studio .btn:disabled{opacity:.48;cursor:default}
+.tavus-studio :focus-visible{outline:3px solid #ffda94;outline-offset:3px}
+.tv-review{padding:16px;background:#1a4555;border-radius:14px}
+.tv-review p{margin:10px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.tv-review .btn{margin:3px}
+.tv-sign h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tv-lips h3,.tv-lip-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.tv-lips h3 small{border:1px solid #fbd79959;border-radius:20px;padding:1px 9px}
+.tv-lip-options{display:grid;gap:7px;min-width:0}
+.tv-lip-options summary{cursor:pointer;color:#ffdb94;padding:8px 0}
+.tv-lips input[type=text]{width:100%;box-sizing:border-box;background:#061f30;border:1px solid #598195;border-radius:8px;color:white;padding:10px;font:inherit}
+.tv-lip-options .tv-link-btn{display:block;margin:8px 0}
+.tv-lip-actions{margin:10px 0 0}
+.tv-lip-actions small{color:#9ae8cd}
+.tv-lip-result{background:#17495d;border-left:3px solid #99e1cc;border-radius:6px;padding:12px;margin-top:10px}
+.tv-lips p,.tv-lips button{overflow-wrap:anywhere}
+.tv-lips .tv-lip-result p{font-size:17px;color:white;margin-bottom:8px}
+.tv-sign-controls{display:grid;gap:10px}
+.tv-sign-actions,.tv-sign-eval,.tv-sign-teach-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.tv-sign-readout{display:grid;gap:4px;margin-top:8px;padding:10px 12px;border-radius:10px;background:#092738;border:1px solid #93d8d43d;font-size:14px}
+.tv-sign-draft{color:#bdf7de}
+.tv-sign-guide{margin-top:8px;font-size:13px;color:#bddae2}
+.tv-sign-guide summary{cursor:pointer;color:#ffdb94}
+.tv-sign-guide ul{margin:6px 0 0;padding-left:18px;display:grid;gap:2px}
+.tv-sign-teach input[type=text]{flex:1;min-width:140px;background:#061f30;border:1px solid #598195;border-radius:8px;color:#fff;padding:8px 10px;font:inherit}
+.tv-link-btn{background:none;border:none;color:#ffdb94;text-decoration:underline;cursor:pointer;padding:0;font:inherit}
+@media(max-width:740px){.tv-layout{grid-template-columns:minmax(0,1fr)}.tv-preview{min-height:238px}.tv-idle{padding:48px 15px 22px}.tv-commands .btn{width:100%}}

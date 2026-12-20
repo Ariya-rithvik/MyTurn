@@ -10,7 +10,9 @@
     "tests/e2e"
   ],
   "scripts": {
+    "postinstall": "npm run build --workspace=@myturn/protocol",
     "dev": "node scripts/dev-local.mjs",
+    "dev:avatar": "node scripts/dev-local.mjs --avatar",
     "dev:fixture": "node scripts/dev-local.mjs --fixture",
     "dev:lan": "node scripts/dev-local.mjs --lan",
     "build": "npm run build --workspace=@myturn/protocol && npm run build --workspace=@myturn/api && npm run build --workspace=@myturn/web",
@@ -18,7 +20,11 @@
     "test": "npm run test --workspace=@myturn/protocol && npm run test --workspace=@myturn/api && npm run test --workspace=@myturn/web",
     "test:e2e": "npm run test:e2e --workspace=@myturn/e2e"
   },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@4.71.0"
+  },
   "devDependencies": {
+    "rollup": "npm:@rollup/wasm-node@4.71.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   }

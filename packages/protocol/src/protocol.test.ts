@@ -1,18 +1,74 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildJoinUrl,
+  classifyMouthFromSignals,
   computeApprovalDigest,
   countCodepoints,
+  FACE_DETAIL_KEYS,
   findActiveMouthPose,
+  inferExpressionFromText,
+  isMotion,
+  MAX_AGENTS_PER_ROOM,
   MAX_LINE_CODEPOINTS,
+  MAX_MEMBERS_PER_ROOM,
+  mouthPoseToControls,
+  neutral,
   parseInviteString,
   parseVisemeMarksJsonl,
   PROTOCOL_VERSION,
+  textToVisemes,
   validateCommand,
   validateLineText,
+  wordToVisemeSignature,
 } from './index.js';
 
 describe('@myturn/protocol', () => {
+  it('accepts a complete set of quantized movement coefficients with or without hand sides', () => {
+    expect(new Set(FACE_DETAIL_KEYS).size).toBe(51);
+    const details = Object.fromEntries(FACE_DETAIL_KEYS.map((key) => [key, 0.567]));
+    const pose = { face: neutral, hands: [Array(63).fill(0)] };
+    const live = { expression: 'neutral', mouthPose: 'rest' };
+    const frame = { type: 'MOTION', turnId: 'trn_1', seq: 1, pose, live };
+    expect(isMotion(frame)).toBe(true);
+    expect(isMotion({ ...frame, pose: { ...pose, details } })).toBe(true);
+    for (const style of ['studio', 'winter']) {
+      expect(isMotion({
+        ...frame,
+        pose: { ...pose, details: { ...details, jawOpen: 0, cheekPuff: 1 }, handSides: ['left'] },
+        live: { ...live, style },
+      })).toBe(true);
+    }
+    expect(isMotion({ ...frame, live: { ...live, style: 'other' } })).toBe(false);
+  });
+
+  it('keeps face landmark coordinates private and rejects missing, extra or invalid controls', () => {
+    const details = Object.fromEntries(FACE_DETAIL_KEYS.map((key) => [key, 0]));
+    const pose = { face: neutral, hands: [], details };
+    const frame = { type: 'MOTION', turnId: 'trn_1', seq: 1, pose };
+    const points = new Float32Array(478 * 2);
+    expect(isMotion({ ...frame, points })).toBe(false);
+    expect(isMotion({ ...frame, pose: { ...pose, points } })).toBe(false);
+    expect(isMotion({ ...frame, live: { expression: 'neutral', mouthPose: 'rest', points } })).toBe(false);
+    const { jawOpen, ...partial } = details;
+    for (const invalid of [null, [], partial, { ...partial, points }, { ...details, _neutral: jawOpen }]) {
+      expect(isMotion({ ...frame, pose: { ...pose, details: invalid } })).toBe(false);
+    }
+    for (const score of [-0.001, 1.001, 0.1234, NaN, Infinity, '0.5', points]) {
+      expect(isMotion({ ...frame, pose: { ...pose, details: { ...details, jawOpen: score } } })).toBe(false);
+    }
+  });
+
+  it('requires one unique arm per tracked hand when mirrored sides are given', () => {
+    const hand = Array(63).fill(0);
+    const frame = (handSides: string[]) => ({
+      type: 'MOTION', turnId: 'trn_1', seq: 1,
+      pose: { face: neutral, hands: [hand, hand], handSides },
+    });
+    expect(isMotion(frame(['right', 'left']))).toBe(true);
+    expect(isMotion(frame(['left', 'left']))).toBe(false);
+    expect(isMotion(frame(['left']))).toBe(false);
+    expect(isMotion(frame(['right', 'other']))).toBe(false);
+  });
   it('counts Unicode codepoints accurately for 200-character limit', () => {
     const exact = '🎄'.repeat(MAX_LINE_CODEPOINTS);
     expect(countCodepoints(exact)).toBe(200);
@@ -92,5 +148,76 @@ describe('@myturn/protocol', () => {
       voice: 'Kajal',
     });
     expect(base).not.toBe(edited);
+  });
+
+  it('supports 200+ agents capacity, validates live motion packets, and maps visemes & expressions', () => {
+    expect(MAX_MEMBERS_PER_ROOM).toBeGreaterThanOrEqual(200);
+    expect(MAX_AGENTS_PER_ROOM).toBe(200);
+
+    expect(wordToVisemeSignature('hello')).toEqual(['open', 'wide', 'rounded']);
+    expect(wordToVisemeSignature('wow')).toEqual(['rounded', 'open', 'rounded']);
+
+    const { visemes, durationMs } = textToVisemes('Hello friends!');
+    expect(durationMs).toBeGreaterThan(300);
+    expect(visemes[visemes.length - 1]?.value).toBe('sil');
+    expect(inferExpressionFromText('Happy cheers!')).toBe('smiling');
+    expect(inferExpressionFromText('What??')).toBe('surprised');
+    expect(inferExpressionFromText('Sorry :(')).toBe('frowning');
+
+    const ctrl = mouthPoseToControls('rounded', 'smiling');
+    expect(ctrl.round).toBeGreaterThan(0.7);
+    expect(ctrl.smile).toBeGreaterThan(0.5);
+
+    const classified = classifyMouthFromSignals({
+      jawOpen: 0.45,
+      mouthClose: 0,
+      mouthFunnel: 0,
+      mouthPucker: 0,
+      mouthSmile: 0.65,
+      mouthFrown: 0,
+      mouthStretch: 0.1,
+      mouthPress: 0,
+      mouthUpperUp: 0.1,
+      mouthLowerDown: 0.1,
+      browUp: 0.1,
+      eyeWide: 0.1,
+      cheekSquint: 0.5,
+    });
+    expect(classified.mouthPose).toBe('open');
+    expect(classified.expression).toBe('laughing');
+
+    expect(
+      isMotion({
+        type: 'MOTION',
+        turnId: 'trn_1',
+        seq: 1,
+        pose: { face: { ...neutral }, hands: [] },
+        live: {
+          mouthPose: 'open',
+          expression: 'smiling',
+          text: 'Hello everyone',
+          spokenWord: 'everyone',
+          utteranceId: 'utt_1',
+          predictedWord: 'hello',
+          predictedConfidence: 0.88,
+          predictions: [{ word: 'hello', confidence: 0.88 }],
+          inputSource: 'hybrid',
+          speaking: true,
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      isMotion({
+        type: 'MOTION',
+        turnId: 'trn_1',
+        seq: 2,
+        pose: null,
+        live: {
+          mouthPose: 'invalid_pose',
+          expression: 'smiling',
+        },
+      }),
+    ).toBe(false);
   });
 });

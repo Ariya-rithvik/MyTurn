@@ -1,3 +1,5 @@
+import Mirror from '../mirror/Mirror.js';
+import { ArrowUp, ArrowDown, Trash2, LockKeyhole, Star, Captions, UserRound, ArrowRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALLOWED_EXPRESSIONS,
@@ -109,6 +111,7 @@ export function GuestPhoneView({
   const [selfState, setSelfState] = useState<PrivateMemberState | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [mirrorReset, setMirrorReset] = useState(0);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   const [speechError, setSpeechError] = useState<string | null>(null);
 
@@ -119,10 +122,27 @@ export function GuestPhoneView({
   ]);
   const [selectedCardId, setSelectedCardId] = useState<string>('card-1');
   const [deliveryMode, setDeliveryMode] = useState<LineMode>('myself');
+  const deviceVoice = transport.mode === 'local' && import.meta.env.VITE_LOCAL_SPEECH === 'browser';
+  const pollyVoice = transport.mode === 'aws' || (transport.mode === 'local' && import.meta.env.VITE_LOCAL_SPEECH === 'polly');
   const [voice, setVoice] = useState<VoiceId>(DEFAULT_VOICE);
+  const voiceLabel = (id: VoiceId) => deviceVoice ? (id === 'Kajal' ? 'English (India)' : 'English (US)')
+    : pollyVoice ? (id === 'Kajal' ? 'Kajal (en-IN)' : 'Joanna (en-US)') : 'Test tone';
   const [expression, setExpression] = useState<ExpressionId>(DEFAULT_EXPRESSION);
   const [readingLocalSelf, setReadingLocalSelf] = useState(false);
 
+  const speakerTurn = useRef<string | null>(null);
+  speakerTurn.current = selfState?.isCurrentTurn ? roomState?.turnId ?? null : null;
+  const latestRevision = useRef(0);
+  const applyState = useCallback((state: PublicRoomState, self?: PrivateMemberState) => {
+    if (state.revision < latestRevision.current) return false;
+    latestRevision.current = state.revision;
+    setRoomState(state);
+    if (self) setSelfState(self);
+    return true;
+  }, []);
+  // A lost STOP must still let the speaker lease expire. Only a fresh PLAY
+  // can turn renewals back on, never a snapshot from a reconnect.
+  const renewalsEnabled = useRef(false);
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
   const playDispatchedForPermitRef = useRef<Set<string>>(new Set());
   const nextCardSeqRef = useRef(3);
@@ -172,6 +192,7 @@ export function GuestPhoneView({
         return;
       }
       playDispatchedForPermitRef.current.add(permitId);
+      renewalsEnabled.current = true;
       pendingApprovalRef.current = null;
       try {
         const res = await transport.send(session, {
@@ -182,15 +203,15 @@ export function GuestPhoneView({
           kind: 'PLAY',
           payload: { permitId, contentDigest },
         });
-        setRoomState(res.state);
-        if (res.self) setSelfState(res.self);
+        if (!applyState(res.state, res.self)) return;
         if (!res.ok && res.error) {
           setSpeechStatus('failed');
           setSpeechError(res.error.message);
         } else {
-          setSpeechStatus('playing');
+          if (renewalsEnabled.current) setSpeechStatus('playing');
         }
       } catch (err) {
+        renewalsEnabled.current = false;
         setSpeechStatus('failed');
         setSpeechError(err instanceof Error ? err.message : "Couldn't start playback.");
       }
@@ -201,16 +222,16 @@ export function GuestPhoneView({
   // Connect guest session to live room events
   useEffect(() => {
     if (!session) return;
-    let highestRevision = 0;
+
 
     const unsubscribe = transport.connect(
       session,
       (event) => {
-        if (event.type !== 'CLOSED' && event.revision < highestRevision) {
+        if (event.type !== 'CLOSED' && event.revision < latestRevision.current) {
           return;
         }
-        if (event.revision > highestRevision) {
-          highestRevision = event.revision;
+        if (event.revision > latestRevision.current) {
+          latestRevision.current = event.revision;
         }
 
         if (event.type === 'STATE') {
@@ -219,7 +240,14 @@ export function GuestPhoneView({
 
           const prevActivity = prevTurnActivityRef.current;
           prevTurnActivityRef.current = event.state.turnActivity;
-          if (prevActivity === 'PLAYING' && event.state.turnActivity === 'COMPOSING') {
+          if (event.state.status === 'CLOSED') setCards([]);
+          if (event.self && !event.self.isCurrentTurn) {
+            pendingApprovalRef.current = null;
+            setReadingLocalSelf(false);
+            setSpeechStatus('idle');
+            setSpeechError(null);
+          }
+          if (event.self?.isCurrentTurn && prevActivity === 'PLAYING' && event.state.turnActivity === 'COMPOSING') {
             setSpeechStatus('finished');
           }
           if (event.self?.lastError && (event.self.lastError.code === 'AUDIO_BLOCKED' || event.self.lastError.code === 'SPEECH_UNAVAILABLE')) {
@@ -233,6 +261,8 @@ export function GuestPhoneView({
             setSpeechStatus('playing');
           }
         } else if (event.type === 'STOPPED') {
+          if (event.turnId === speakerTurn.current) setMirrorReset((v) => v + 1);
+          renewalsEnabled.current = false;
           pendingApprovalRef.current = null;
           setSpeechStatus((prev) => (prev === 'playing' || prev === 'preparing' ? 'idle' : prev));
         } else if (event.type === 'ERROR') {
@@ -241,10 +271,19 @@ export function GuestPhoneView({
           setSpeechError(event.message);
         } else if (event.type === 'CLOSED') {
           pendingApprovalRef.current = null;
+          setCards([]);
           setRoomState((prev) => (prev ? { ...prev, status: 'CLOSED', activePlayback: null } : prev));
         }
       },
-      setConnectionStatus,
+      status => {
+        setConnectionStatus(status);
+        if (status !== 'connected') renewalsEnabled.current = false;
+        if (status !== 'connected' && pendingApprovalRef.current) {
+          pendingApprovalRef.current = null;
+          setSpeechStatus('failed');
+          setSpeechError('Connection interrupted. Approve again when connected.');
+        }
+      },
     );
 
     return () => {
@@ -262,8 +301,9 @@ export function GuestPhoneView({
   const currentTurnId = roomState?.turnId ?? undefined;
 
   useEffect(() => {
-    if (!session || !activePlaybackId || !currentTurnId) return;
+    if (!session || !activePlaybackId || !currentTurnId || connectionStatus !== 'connected') return;
     const timer = setInterval(() => {
+      if (!renewalsEnabled.current) return;
       void transport.send(session, {
         v: PROTOCOL_VERSION,
         requestId: createReqId(),
@@ -271,10 +311,10 @@ export function GuestPhoneView({
         turnId: currentTurnId,
         kind: 'RENEW_LEASE',
         payload: { playbackId: activePlaybackId },
-      });
+      }).catch(() => setActionError('Connection interrupted. Check the stage before approving another line.'));
     }, LEASE_RENEW_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [activePlaybackId, currentTurnId, session, transport]);
+  }, [activePlaybackId, currentTurnId, session, transport, connectionStatus]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,8 +324,7 @@ export function GuestPhoneView({
     try {
       const res = await transport.join(inviteInput, aliasInput);
       setJoined(res);
-      setRoomState(res.state);
-      setSelfState(res.self);
+      if (!applyState(res.state, res.self)) return;
     } catch (err) {
       setJoinError(err instanceof Error ? err.message : 'Could not join this toast.');
     } finally {
@@ -307,6 +346,8 @@ export function GuestPhoneView({
     if (!session) return;
     setActionError(null);
     if (kind === 'STOP' || kind === 'PASS' || kind === 'FINISH') {
+      if (kind === 'STOP') setMirrorReset((v) => v + 1);
+      renewalsEnabled.current = false;
       pendingApprovalRef.current = null;
       setSpeechStatus('idle');
       setSpeechError(null);
@@ -321,8 +362,7 @@ export function GuestPhoneView({
         kind,
         payload: kind === 'STOP' ? { reason: 'USER_STOP' } : {},
       });
-      setRoomState(res.state);
-      if (res.self) setSelfState(res.self);
+      if (!applyState(res.state, res.self)) return;
       if (!res.ok && res.error) {
         setActionError(res.error.message);
       } else if (kind === 'SAY_SELF') {
@@ -344,8 +384,16 @@ export function GuestPhoneView({
       ...(roomState?.turnId ? { turnId: roomState.turnId } : {}),
       kind: 'STOP',
       payload: { reason: 'USER_STOP' },
-    });
+    }).catch(() => setActionError('Could not confirm cancellation. Check the stage.'));
   }, [roomState?.turnId, session, transport]);
+
+  const selectCard = (id: string) => {
+    if (id !== selectedCardId) {
+      cancelPendingPreparation();
+      setSelectedCardId(id);
+      setReadingLocalSelf(false);
+    }
+  };
 
   const handleCardTextChange = (cardId: string, nextText: string) => {
     if (pendingApprovalRef.current?.cardId === cardId) {
@@ -387,11 +435,16 @@ export function GuestPhoneView({
     if (cards.length >= MAX_LINES_PER_GUEST) return;
     const id = `card-${nextCardSeqRef.current++}`;
     setCards((prev) => [...prev, { id, text: '' }]);
-    setSelectedCardId(id);
+    selectCard(id);
+    requestAnimationFrame(() => document.getElementById(`cue-input-${id}`)?.focus());
   };
 
   const handleSpeakOnce = async () => {
     if (!session || !selectedCard || !roomState?.turnId) return;
+    if (connectionStatus !== 'connected') {
+      setSpeechError('Wait for the connection to return, then approve the line again.');
+      return;
+    }
     if (speechStatus === 'preparing' || speechStatus === 'playing' || pendingApprovalRef.current) {
       return;
     }
@@ -407,26 +460,17 @@ export function GuestPhoneView({
     setActionError(null);
     setSpeechStatus('preparing');
 
-    const digest = await computeApprovalDigest({
-      actorId: joined!.memberId,
-      roomId: session.roomId,
-      turnId: roomState.turnId,
-      text: valid.value,
-      mode: 'AVATAR',
-      expression,
-      voice,
-    });
-
-    pendingApprovalRef.current = {
-      cardId: selectedCard.id,
-      turnId: roomState.turnId,
-      text: valid.value,
-      voice,
-      expression,
-      digest,
+    const approval = {
+      cardId: selectedCard.id, turnId: roomState.turnId,
+      text: valid.value, voice, expression, digest: '',
     };
-
+    pendingApprovalRef.current = approval;
     try {
+      approval.digest = await computeApprovalDigest({
+        actorId: joined!.memberId, roomId: session.roomId, turnId: approval.turnId,
+        text: approval.text, mode: 'AVATAR', expression, voice,
+      });
+      if (pendingApprovalRef.current !== approval) return;
       const res = await transport.send(session, {
         v: PROTOCOL_VERSION,
         requestId: createReqId(),
@@ -439,8 +483,8 @@ export function GuestPhoneView({
           expression,
         },
       });
-      setRoomState(res.state);
-      if (res.self) setSelfState(res.self);
+      if (pendingApprovalRef.current !== approval) return;
+      applyState(res.state, res.self);
       if (!res.ok && res.error) {
         pendingApprovalRef.current = null;
         setSpeechStatus('failed');
@@ -452,6 +496,7 @@ export function GuestPhoneView({
         await dispatchPlayIfMatches(permit.permitId, permit.contentDigest, permit.turnId);
       }
     } catch (err) {
+      if (pendingApprovalRef.current !== approval) return;
       pendingApprovalRef.current = null;
       setSpeechStatus('failed');
       setSpeechError(err instanceof Error ? err.message : "Couldn't prepare voice.");
@@ -459,7 +504,7 @@ export function GuestPhoneView({
   };
 
   const handleShareAsText = async () => {
-    if (!session || !selectedCard || !roomState?.turnId) return;
+    if (!session || !selectedCard || !roomState?.turnId || pendingApprovalRef.current) return;
     const valid = validateLineText(selectedCard.text);
     if (!valid.ok) {
       setActionError(valid.message);
@@ -479,8 +524,7 @@ export function GuestPhoneView({
           expression,
         },
       });
-      setRoomState(res.state);
-      if (res.self) setSelfState(res.self);
+      if (!applyState(res.state, res.self)) return;
       if (!res.ok && res.error) {
         setActionError(res.error.message);
       } else {
@@ -495,23 +539,23 @@ export function GuestPhoneView({
     if (!selectedCard) return;
     const idx = cards.findIndex((c) => c.id === selectedCard.id);
     const next = cards[(idx + 1) % cards.length];
-    if (next) setSelectedCardId(next.id);
+    if (next) selectCard(next.id);
   };
 
   if (!joined || !roomState || !selfState) {
     return (
-      <div className="app-shell">
+      <div className="app-shell join-screen">
         <header className="top-bar">
           <div className="brand-mark">
-            <span aria-hidden="true">★</span>
-            <span>MyTurn • Join</span>
+            <img src="/star.svg" alt=""/>MyTurn
           </div>
-          <StatusBadge mode={transport.mode} connectionStatus="connected" />
+          <StatusBadge mode={transport.mode} />
         </header>
 
         <main className="guest-main">
           <section className="card host-panel" aria-labelledby="join-heading">
-            <h1 id="join-heading" style={{ margin: 0, fontSize: '1.5rem' }}>
+            <div className="eyebrow"><Star size={16}/> Guest invitation</div>
+            <h1 id="join-heading">
               Join the Christmas toast
             </h1>
             <div className="privacy-banner">
@@ -580,7 +624,7 @@ export function GuestPhoneView({
               )}
 
               <button type="submit" className="btn btn-primary" disabled={joining}>
-                {joining ? 'Joining...' : 'Join toast'}
+                {joining ? 'Joining...' : 'Join toast'} <ArrowRight size={19}/>
               </button>
             </form>
 
@@ -600,10 +644,10 @@ export function GuestPhoneView({
   const selectedValid = selectedCodepoints > 0 && selectedCodepoints <= MAX_LINE_CODEPOINTS;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell phone">
       <header className="top-bar">
         <div className="brand-mark">
-          <span aria-hidden="true">★</span>
+          <img src="/star.svg" alt=""/>
           <span>
             {roomState.roomName} • {selfState.alias}
           </span>
@@ -618,8 +662,7 @@ export function GuestPhoneView({
         <div className="privacy-banner">
           <strong>{roomState.prompt}</strong>
           <div className="muted">
-            Only lines you share appear on the big screen. Approved star lines go to the app
-            speech service to play once.
+            <LockKeyhole size={13}/> Drafts stay on this phone. Only approved lines reach the stage.
           </div>
         </div>
 
@@ -636,7 +679,7 @@ export function GuestPhoneView({
         )}
 
         {!isClosed && (
-          <section className="card host-panel" aria-label="Turn status">
+          <section className="card host-panel" aria-label="Turn status" aria-live="polite">
             <div className="row-between">
               <div>
                 {isMyTurn ? (
@@ -704,6 +747,12 @@ export function GuestPhoneView({
           </section>
         )}
 
+        {!isClosed && session && (
+          <Mirror key={mirrorReset} connected={connectionStatus === 'connected'}
+            turnId={isMyTurn ? currentTurnId : undefined}
+            send={transport.sendMotion ? frame=>transport.sendMotion!(session,frame) : undefined}/>
+        )}
+
         {/* Independent delivery, expression, and voice preferences */}
         {!isClosed && (
           <section className="card host-panel" aria-label="Delivery preferences">
@@ -716,9 +765,9 @@ export function GuestPhoneView({
                 className={
                   deliveryMode === 'myself' ? 'segment-btn segment-btn--active' : 'segment-btn'
                 }
-                onClick={() => setDeliveryMode('myself')}
+                onClick={() => { if (deliveryMode !== 'myself') cancelPendingPreparation(); setDeliveryMode('myself'); }}
               >
-                Myself
+                <UserRound size={17}/> Myself
               </button>
               <button
                 type="button"
@@ -727,9 +776,9 @@ export function GuestPhoneView({
                 className={
                   deliveryMode === 'avatar' ? 'segment-btn segment-btn--active' : 'segment-btn'
                 }
-                onClick={() => setDeliveryMode('avatar')}
+                onClick={() => { if (deliveryMode !== 'avatar') cancelPendingPreparation(); setDeliveryMode('avatar'); }}
               >
-                Avatar
+                <Star size={17}/> Avatar
               </button>
               <button
                 type="button"
@@ -738,9 +787,9 @@ export function GuestPhoneView({
                 className={
                   deliveryMode === 'caption' ? 'segment-btn segment-btn--active' : 'segment-btn'
                 }
-                onClick={() => setDeliveryMode('caption')}
+                onClick={() => { if (deliveryMode !== 'caption') cancelPendingPreparation(); setDeliveryMode('caption'); }}
               >
-                Caption
+                <Captions size={17}/> Caption
               </button>
             </div>
 
@@ -767,7 +816,7 @@ export function GuestPhoneView({
                   </select>
                 </div>
 
-                {deliveryMode === 'avatar' && (
+                {deliveryMode === 'avatar' && (deviceVoice || pollyVoice) && (
                   <div className="field-group">
                     <label className="field-label" htmlFor="voice-select">
                       Character voice
@@ -783,7 +832,7 @@ export function GuestPhoneView({
                     >
                       {ALLOWED_VOICES.map((v) => (
                         <option key={v} value={v}>
-                          {v === 'Kajal' ? 'Kajal (en-IN)' : 'Joanna (en-US)'}
+                          {voiceLabel(v)}
                         </option>
                       ))}
                     </select>
@@ -826,7 +875,7 @@ export function GuestPhoneView({
                           : 'btn btn-ghost btn-compact'
                       }
                       aria-pressed={isSelected}
-                      onClick={() => setSelectedCardId(card.id)}
+                      onClick={() => selectCard(card.id)}
                     >
                       {isSelected ? `Selected: Line ${index + 1}` : `Use Line ${index + 1}`}
                     </button>
@@ -839,7 +888,7 @@ export function GuestPhoneView({
                         disabled={index === 0}
                         onClick={() => handleMoveCard(index, -1)}
                       >
-                        Up
+                        <ArrowUp size={17}/>
                       </button>
                       <button
                         type="button"
@@ -848,7 +897,7 @@ export function GuestPhoneView({
                         disabled={index === cards.length - 1}
                         onClick={() => handleMoveCard(index, 1)}
                       >
-                        Down
+                        <ArrowDown size={17}/>
                       </button>
                       <button
                         type="button"
@@ -856,7 +905,7 @@ export function GuestPhoneView({
                         aria-label={`Delete line ${index + 1}`}
                         onClick={() => handleDeleteCard(card.id)}
                       >
-                        Clear
+                        <Trash2 size={17}/>
                       </button>
                     </div>
                   </div>
@@ -868,14 +917,22 @@ export function GuestPhoneView({
                     id={`cue-input-${card.id}`}
                     className="textarea"
                     placeholder="Write a line privately..."
+                    autoComplete="off"
+                    spellCheck={false}
                     value={card.text}
-                    onFocus={() => setSelectedCardId(card.id)}
+                    onFocus={() => selectCard(card.id)}
                     onChange={(e) => handleCardTextChange(card.id, e.target.value)}
                   />
                   <div className="row-between">
                     <span className={overLimit ? 'status-pill status-pill--danger' : 'muted'}>
                       {len} / {MAX_LINE_CODEPOINTS} characters
                     </span>
+                    {isMyTurn && isSelected && !overLimit && (
+                      <button type="button" className="btn btn-compact btn-ghost"
+                        onClick={() => document.getElementById('review-line')?.focus()}>
+                        Review line <ArrowDown size={14}/>
+                      </button>
+                    )}
                     {overLimit && (
                       <span className="muted">Shorten to {MAX_LINE_CODEPOINTS} characters</span>
                     )}
@@ -888,13 +945,20 @@ export function GuestPhoneView({
 
         {/* Current-turn confirmation and action area */}
         {isMyTurn && selectedCard && (
-          <section className="confirm-box" aria-label="Confirm line action">
+          <section className="confirm-box" id="review-line" tabIndex={-1} aria-label="Confirm line action">
+            <div className="row-between">
+              <span className="eyebrow">Line {cards.indexOf(selectedCard) + 1} of {cards.length}</span>
+              <button type="button" className="btn btn-compact btn-ghost"
+                onClick={() => document.getElementById('cue-input-' + selectedCard.id)?.focus()}>
+                Edit line <ArrowUp size={14}/>
+              </button>
+            </div>
             {deliveryMode === 'myself' && (
               <>
                 <div>
                   <strong>Read in your own voice</strong>
                   <div className="muted">
-                    Destination: Your phone only (never sent) • Mode: Myself
+                    This line stays on your phone.
                   </div>
                 </div>
                 <p className="confirm-preview" data-testid="self-reading-card">
@@ -927,7 +991,9 @@ export function GuestPhoneView({
                 <div>
                   <strong>Confirm star voice</strong>
                   <div className="muted">
-                    Destination: Shared big screen • Mode: Avatar ({voice}, {expression})
+                    Shared stage · {voiceLabel(voice)} · {expression}
+                    <div>{pollyVoice ? 'This line goes to Amazon Polly for speech.' : deviceVoice
+                      ? 'The stage reads this line using an offline voice.' : 'A test tone plays with your caption.'}</div>
                   </div>
                 </div>
                 <p className="confirm-preview" data-testid="confirm-exact-words">
@@ -978,7 +1044,7 @@ export function GuestPhoneView({
                   <button
                     type="button"
                     className="btn"
-                    disabled={!selectedValid || speechStatus === 'playing'}
+                    disabled={!selectedValid || speechStatus === 'playing' || speechStatus === 'preparing'}
                     onClick={() => void handleShareAsText()}
                   >
                     Share as text
@@ -992,7 +1058,7 @@ export function GuestPhoneView({
                 <div>
                   <strong>Confirm visible text</strong>
                   <div className="muted">
-                    Destination: Shared big screen • Mode: Text only ({expression})
+                    Shared stage · Caption only · {expression}
                   </div>
                 </div>
                 <p className="confirm-preview" data-testid="confirm-exact-words">
@@ -1019,7 +1085,7 @@ export function GuestPhoneView({
             <button
               type="button"
               className="btn btn-stop"
-              disabled={!isMyTurn}
+              hidden={!isMyTurn}
               onClick={() => void sendSimpleCommand('STOP')}
             >
               <span aria-hidden="true">■</span>

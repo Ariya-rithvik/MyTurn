@@ -1,5 +1,5 @@
 import {
-  parseInviteString,
+  parseInviteString, isMotion, type Motion,
   type ApiErrorBody,
   type ClientCommand,
   type ClientSession,
@@ -60,11 +60,18 @@ async function parseError(res: Response): Promise<Error> {
 export function createHttpWsTransport(options: HttpWsTransportOptions): Transport {
   const apiBase = resolveApiBase(options.apiBaseUrl);
   const wsUrl = resolveWsUrl(options.wsUrl);
+  const streams = new Map<string, WebSocket>();
   const activeSockets = new Set<WebSocket>();
   const activeTimers = new Set<ReturnType<typeof setInterval>>();
 
   return {
     mode: options.mode,
+    sendMotion(session, frame) {
+      const socket = streams.get(session.credential);
+      if (!socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 8192) return false;
+      socket.send(JSON.stringify(frame));
+      return true;
+    },
 
     async createRoom(input?: CreateRoomInput): Promise<CreateRoomResult> {
       const res = await fetch(`${apiBase}/rooms`, {
@@ -165,6 +172,7 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       session: ClientSession,
       onEvent: (event: ServerEvent) => void,
       onStatus?: (status: ConnectionStatus) => void,
+      onMotion?: (frame: Motion) => void,
     ): () => void {
       let disposed = false;
       let highestRevision = 0;
@@ -173,8 +181,13 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       let pollTimer: ReturnType<typeof setInterval> | null = null;
       let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
       let snapshotInFlight = false;
+      let gotInitialState = false;
+      let initialSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+      let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+      let ended = false;
 
       const emitIfFresh = (event: ServerEvent) => {
+        if (disposed || ended || event.roomId !== session.roomId) return;
         if (event.type !== 'CLOSED' && event.revision < highestRevision) {
           return;
         }
@@ -185,13 +198,34 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
           highestRevision = event.revision;
         }
         if (event.type === 'STATE') {
+          gotInitialState = true;
+          if (initialSnapshotTimer) {
+            clearTimeout(initialSnapshotTimer);
+            initialSnapshotTimer = null;
+          }
           isPlaying = event.state.turnActivity === 'PLAYING';
+          if (expiryTimer === undefined) {
+            expiryTimer = setTimeout(() => {
+              emitIfFresh({ v: 1, type: 'CLOSED', revision: highestRevision, roomId: session.roomId });
+            }, Math.max(0, event.state.expiresAt - Date.now()));
+          }
         } else if (event.type === 'PLAYBACK') {
           isPlaying = event.mode === 'AVATAR';
         } else if (event.type === 'STOPPED' || event.type === 'CLOSED') {
           isPlaying = false;
         }
         onEvent(event);
+        if (event.type === 'CLOSED' || (event.type === 'STATE' && event.state.status === 'CLOSED')) {
+          ended = true;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            activeTimers.delete(pollTimer);
+          }
+          clearTimeout(expiryTimer);
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          ws?.close();
+          onStatus?.('closed');
+        } else if (pollTimer) startPolling();
       };
 
       const pullSnapshot = async () => {
@@ -199,7 +233,7 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
         snapshotInFlight = true;
         try {
           const snap = await this.snapshot(session);
-          if (disposed) return;
+          if (disposed || ended) return;
           if (snap.state.status === 'CLOSED') {
             emitIfFresh({
               v: 1,
@@ -218,9 +252,7 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
             state: snap.state,
             ...(snap.self ? { self: snap.self } : {}),
           });
-          if (!ws || ws.readyState !== WebSocket.OPEN) {
-            onStatus?.('reconnecting');
-          }
+          onStatus?.('connected');
         } catch {
           if (!disposed) {
             onStatus?.('disconnected');
@@ -231,8 +263,11 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       };
 
       const startPolling = () => {
-        if (pollTimer) clearInterval(pollTimer);
-        const interval = isPlaying ? 350 : 1500;
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          activeTimers.delete(pollTimer);
+        }
+        const interval = isPlaying ? 200 : 1000;
         pollTimer = setInterval(() => {
           void pullSnapshot();
         }, interval);
@@ -261,6 +296,7 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
               type: 'AUTH',
               roomId: session.roomId,
               credential: session.credential,
+              ...(session.role === 'stage' && onMotion ? { subscribeMotion: true } : {}),
             }),
           );
           onStatus?.('connected');
@@ -275,7 +311,14 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
           if (disposed) return;
           try {
             const parsed = JSON.parse(String(msg.data)) as ServerEvent | { type: string };
+            if (isMotion(parsed)) {
+              if (session.role === 'stage' && !ended) onMotion?.(parsed);
+              return;
+            }
             if ('v' in parsed && parsed.v === 1) {
+              if (ws && parsed.type === 'STATE' && parsed.roomId === session.roomId) {
+                streams.set(session.credential, ws);
+              }
               emitIfFresh(parsed);
             }
           } catch {
@@ -291,7 +334,8 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
 
         ws.onclose = () => {
           if (ws) activeSockets.delete(ws);
-          if (disposed) return;
+          if (streams.get(session.credential) === ws) streams.delete(session.credential);
+          if (disposed || ended) return;
           onStatus?.('reconnecting');
           startPolling();
           reconnectTimer = setTimeout(() => {
@@ -301,10 +345,15 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       };
 
       openSocket();
-      void pullSnapshot();
+      initialSnapshotTimer = setTimeout(() => {
+        if (!disposed && !gotInitialState) void pullSnapshot();
+      }, 250);
 
       return () => {
         disposed = true;
+        if (initialSnapshotTimer) clearTimeout(initialSnapshotTimer);
+        if (streams.get(session.credential) === ws) streams.delete(session.credential);
+        clearTimeout(expiryTimer);
         if (pollTimer) {
           clearInterval(pollTimer);
           activeTimers.delete(pollTimer);
@@ -322,6 +371,7 @@ export function createHttpWsTransport(options: HttpWsTransportOptions): Transpor
       activeTimers.clear();
       for (const sock of activeSockets) sock.close();
       activeSockets.clear();
+      streams.clear();
     },
   };
 }

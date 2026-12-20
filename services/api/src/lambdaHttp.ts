@@ -51,6 +51,7 @@ async function fanoutEvent(roomId: string, emitted: EmittedEvent): Promise<void>
     const role = item.role as string;
     const memberId = item.memberId as string | undefined;
 
+    if (emitted.event.type === 'PLAYBACK' && role !== 'stage') continue;
     if (emitted.audience === 'member') {
       if (role !== 'guest' || memberId !== emitted.memberId) continue;
     }
@@ -126,7 +127,7 @@ function parseBody(event: HttpApiEventV2): Record<string, unknown> {
 
 export async function handler(event: HttpApiEventV2) {
   const method = (event.requestContext?.http?.method ?? 'GET').toUpperCase();
-  const path = event.rawPath ?? event.requestContext?.http?.path ?? '/';
+  const path = (event.rawPath ?? event.requestContext?.http?.path ?? '/').replace(/^\/prod\//, '/');
 
   try {
     if (method === 'POST' && path === '/rooms') {

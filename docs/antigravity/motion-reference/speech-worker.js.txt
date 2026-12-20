@@ -1,0 +1,34 @@
+// Keep the offline synthesizer outside the UI thread and load it only on demand.
+import init from './vision/espeak-ng.js';
+const moduleReady=init();
+const ready = moduleReady.then(m => new m.eSpeakNGWorker());
+self.onmessage = async ({ data: { text, language, rate } }) => {
+  try {
+    const voice = await ready;
+    const neural=language==='neural';
+    if (voice.set_voice(neural?'en':language) !== 0) throw Error('Missing language');
+    voice.set_rate(Math.round(153 * rate));
+    const chunks = [], marks = [];
+    let length = 0;
+    voice.synthesize(text, (audio, events) => {
+      for (const event of events) {
+        if (event.type === 'phoneme') marks.push([event.audio_position, event.id]);
+      }
+      chunks.push(audio);
+      length += audio.length;
+      return false;
+    });
+    if (!length) throw Error('Empty audio');
+    const samples = new Float32Array(length);
+    let offset = 0;
+    for (const chunk of chunks) for (const x of chunk) samples[offset++] = x/32768;
+    if(neural){
+      const {generate}=await import('./neural.js');
+      const output=await generate(await moduleReady,voice,text,rate);
+      // Preserve native phoneme times until the final voice waveform is available.
+      self.postMessage({samples:output,marks,sampleRate:22050,guide:samples},[output.buffer,samples.buffer]);
+      return;
+    }
+    self.postMessage({samples, marks, sampleRate:voice.get_samplerate()}, [samples.buffer]);
+  } catch { self.postMessage({failed:true}); }
+};

@@ -1,3 +1,4 @@
+import type { Motion } from './motion.js';
 import type {
   ALLOWED_EXPRESSIONS,
   ALLOWED_VOICES,
@@ -219,11 +220,12 @@ export interface PlaybackMedia {
   playbackId: string;
   roomId: string;
   turnId: string;
-  mimeType: 'audio/mpeg' | 'audio/wav';
+  mimeType: 'audio/mpeg' | 'audio/wav' | 'text/plain';
+  voice?: VoiceId;
   audioBase64: string;
   visemes: VisemeMark[];
   durationMs: number;
-  source: 'aws-polly' | 'local-mock' | 'fixture-mock';
+  source: 'aws-polly' | 'browser-speech' | 'local-mock' | 'fixture-mock';
 }
 
 export interface ClientSession {
@@ -301,7 +303,9 @@ export interface Transport {
     session: ClientSession,
     onEvent: (event: ServerEvent) => void,
     onStatus?: (status: ConnectionStatus) => void,
+    onMotion?: (frame: Motion) => void,
   ): () => void;
+  sendMotion?(session: ClientSession, frame: Motion): boolean;
   send<K extends CommandKind>(
     session: ClientSession,
     command: ClientCommand<K>,

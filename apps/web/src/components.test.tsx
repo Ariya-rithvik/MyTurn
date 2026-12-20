@@ -66,7 +66,24 @@ describe('MyTurn UI components and flows', () => {
     expect(await screen.findByText('Invite guests')).toBeInTheDocument();
     const createdRoom = await createSpy.mock.results[0]!.value;
     await user.click(screen.getByRole('button', { name: 'Enable sound' }));
-    await user.click(await screen.findByRole('button', { name: 'Yes, sound works' }));
+    // jsdom has no Web Audio. The stage must not claim a chime was heard.
+    expect(await screen.findByText(/Browser blocked audio output/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Yes, sound works' })).toBeNull();
+    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const start = vi.fn();
+    vi.stubGlobal('AudioContext', class {
+      currentTime = 0;
+      createOscillator() { return { frequency: parameter, connect: vi.fn(), start, stop: vi.fn() }; }
+      createGain() { return { gain: parameter, connect: vi.fn() }; }
+      async close() {}
+    });
+    try {
+      await user.click(screen.getByRole('button', { name: /Enable sound|Try sound again/i }));
+      expect(start).toHaveBeenCalledTimes(2);
+      await user.click(await screen.findByRole('button', { name: 'Yes, sound works' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     // Hide/show QR
     const qrToggle = screen.getByRole('button', { name: 'Hide QR' });
@@ -101,11 +118,23 @@ describe('MyTurn UI components and flows', () => {
       });
     });
     expect(screen.queryByText('STALE_SHOULD_NOT_APPEAR')).not.toBeInTheDocument();
+
+    const fetchMedia = vi.spyOn(fixture.transport, 'fetchMedia').mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const playback = {
+      ...stalePlayback, roomId: createdRoom.roomId, revision: currentRooms.state.revision + 1,
+      leaseExpiresAt: Date.now() + 3500, expiry: Date.now() + 30000,
+    };
+    act(() => fixture.injectServerEvent(createdRoom.roomId, playback));
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
+    act(() => fixture.injectServerEvent(createdRoom.roomId, { ...playback }));
+    expect(fetchMedia).toHaveBeenCalledTimes(1);
   });
 
   it('keeps drafts private in Myself mode, enforces 200-char limit, and handles slow edit + blocked speech fallback', async () => {
     const user = userEvent.setup();
-    const fixture = createFixtureTransportWithControls({ prepareDelayMs: 60 });
+    const fixture = createFixtureTransportWithControls({ prepareDelayMs: 180 });
     const sessions = await createFixtureSessions(fixture.transport);
     await fixture.transport.send(sessions.stageSession, {
       v: PROTOCOL_VERSION,
@@ -178,7 +207,9 @@ describe('MyTurn UI components and flows', () => {
     const prepareCallsAfterDbl = sendSpy.mock.calls.filter(([, cmd]) => cmd.kind === 'PREPARE');
     expect(prepareCallsAfterDbl).toHaveLength(1);
 
-    await user.type(line1Again, ' Thanks!');
+    fireEvent.change(line1Again, { target: { value: 'My friends saved me two seats.' } });
+    const preparation = sendSpy.mock.calls.findIndex(([, cmd]) => cmd.kind === 'PREPARE');
+    await act(async () => { await sendSpy.mock.results[preparation]!.value; });
     await waitFor(() => {
       const playCalls = sendSpy.mock.calls.filter(([, cmd]) => cmd.kind === 'PLAY');
       expect(playCalls).toHaveLength(0);

@@ -1,0 +1,20 @@
+.tv-sign .tv-sign-actions {margin-top: 8px}
+.tv-sign .tv-sign-actions [aria-pressed=true] {background:#9de6d0;color:#052935}
+.tv-sign .tv-sign-actions [aria-pressed=true]:disabled {opacity:.85}
+.tv-sign .tv-sign-controls,.tv-sign .tv-sign-readout,.tv-sign>div{min-width:0;overflow-wrap:anywhere}
+.tv-sign .tv-sign-readout textarea {display:block;width:100%;font:inherit;line-height:1.45;color:#f0fbfe;background:#061f30;border:1px solid #598195;border-radius:10px;resize:vertical;padding:8px 10px}
+.tv-sign .tv-sign-guide .tv-link-btn {min-height:32px}
+.tv-sign .tv-link-btn:disabled {opacity:.6;cursor:default}
+.tv-sign .tv-sign-teach-row {margin-block:6px}
+.tv-sign .tv-sign-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.local-input-lab {display:grid;gap:12px;margin-top:12px}
+.local-input-lab .tv-motion {display:grid;gap:12px;grid-template-columns:1.4fr minmax(0,1fr);align-items:start;padding:14px;background:#061d2f99;border:1px solid #93d8d43d;border-radius:14px;color:#edf7fa}
+.local-input-lab .tv-motion h3 {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;font-size:16px;color:#fff}
+.local-input-lab .tv-motion small {font-size:12px;color:#fad69a}
+.local-input-lab .tv-motion p,.local-input-lab .tv-motion label {font-size:13px;color:#c0dce6;margin:4px 0 0}
+.local-input-lab .tv-motion p[role=status] {font-weight:600;color:#9ae8cd}
+.local-input-lab .tv-lip-actions,.local-input-lab .tv-sign-teach-row {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.local-input-lab .tv-lip-result {margin-top:8px;padding:10px;border-radius:10px;background:#092738;border:1px solid #93d8d43d}
+.local-input-lab input[type=text],.local-input-lab textarea {width:100%;min-width:0;background:#061f30;border:1px solid #598195;border-radius:8px;color:#fff;padding:7px 9px;font:inherit}
+.local-input-lab .tv-link-btn {background:none;border:none;color:#ffdb94;text-decoration:underline;cursor:pointer;padding:0;font:inherit;margin-right:8px}
+@media(max-width:740px){.local-input-lab .tv-motion{grid-template-columns:minmax(0,1fr)}}

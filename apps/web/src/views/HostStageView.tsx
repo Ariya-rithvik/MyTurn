@@ -1,3 +1,10 @@
+import Mirror, { MirrorView } from '../mirror/Mirror.js';
+import { AgentSwarmPanel } from '../mirror/AgentSwarmPanel.js';
+import { speakWithVisemes } from '../mirror/liveSpeech.js';
+import { ScanFace, Users, X } from 'lucide-react';
+import type { LiveAvatarState, Motion, MouthPose } from '@myturn/protocol';
+import { ToastTree } from '../components/ToastTree.js';
+import { ArrowRight, ArrowUpRight, Dices, Expand, Minimize2, MoonStar, Snowflake, Sparkles, UsersRound, MessageCircleHeart, LockKeyhole } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -41,6 +48,32 @@ export function HostStageView({
 }: HostStageViewProps) {
   const [roomNameInput, setRoomNameInput] = useState(DEFAULT_ROOM_NAME);
   const [promptInput, setPromptInput] = useState(DEFAULT_PROMPT);
+  const [mirrorOpen,setMirrorOpen] = useState(() => new URLSearchParams(location.search).has('mirror'));
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    if (mirrorOpen && dialog.current && !dialog.current.open) dialog.current.showModal();
+  },[mirrorOpen]);
+  const [motion,setMotion] = useState<Motion|null>(null);
+  const [stageLiveMouth, setStageLiveMouth] = useState<MouthPose>('rest');
+  const [showAgentSwarm, setShowAgentSwarm] = useState(false);
+  const seenUtterancesRef = useRef<Set<string>>(new Set());
+  const stopStageLiveSpeechRef = useRef<(() => void) | null>(null);
+  const [presenting, setPresenting] = useState(false);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const questions = [
+    DEFAULT_PROMPT, 'What small kindness will you remember this year?',
+    'Which moment would you wrap up and give to everyone here?',
+    'What made you laugh the hardest this year?',
+    'What tradition should we start together?',
+    'Who deserves a little extra cheer tonight?',
+  ];
+  // Focus management for confirmation modal
+  useEffect(() => {
+    if (!presenting) return;
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setPresenting(false); };
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [presenting]);
   const [creating, setCreating] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
 
@@ -51,6 +84,7 @@ export function HostStageView({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [showQr, setShowQr] = useState(true);
   const [copiedNotice, setCopiedNotice] = useState(false);
+  const revision = useRef(0);
   const [hostError, setHostError] = useState<string | null>(null);
 
   // Independent stage preferences
@@ -106,6 +140,7 @@ export function HostStageView({
   }, [createdRoom]);
 
   // Generate QR locally whenever joinUrl changes
+  // Focus management for confirmation modal
   useEffect(() => {
     if (!joinUrl) {
       setQrDataUrl('');
@@ -129,25 +164,37 @@ export function HostStageView({
   }, [joinUrl]);
 
   // Subscribe stage session to room events
+  // Focus management for confirmation modal
   useEffect(() => {
     if (!stageSession) return;
-    let highestRevision = 0;
+    revision.current = 0;
+    let motionTimer: ReturnType<typeof setTimeout> | undefined;
+    let latestMotion = -1;
+    let speakerTurn: string | null = null;
 
     const unsubscribe = transport.connect(
       stageSession,
       (event) => {
-        if (event.type !== 'CLOSED' && event.revision < highestRevision) {
+        if (event.type !== 'CLOSED' && event.revision < revision.current) {
           return;
         }
-        if (event.revision > highestRevision) {
-          highestRevision = event.revision;
+        if (event.revision > revision.current) {
+          revision.current = event.revision;
         }
 
         if (event.type === 'STATE') {
+          if (event.state.turnId !== speakerTurn) {
+            latestMotion=-1;
+            speakerTurn=event.state.turnId;
+            setMotion(null);
+            stopStageLiveSpeechRef.current?.();
+            setStageLiveMouth('rest');
+          }
           setRoomState(event.state);
           setDisplayedPlayback(event.state.activePlayback);
           if (event.state.status === 'CLOSED') {
             audio.stopImmediately();
+            stopStageLiveSpeechRef.current?.();
           }
         } else if (event.type === 'PLAYBACK') {
           setDisplayedPlayback({
@@ -161,21 +208,76 @@ export function HostStageView({
           });
         } else if (event.type === 'STOPPED') {
           audio.stopImmediately();
+          stopStageLiveSpeechRef.current?.();
+          setMotion(null);
+          setStageLiveMouth('rest');
           setDisplayedPlayback(null);
         } else if (event.type === 'CLOSED') {
           audio.stopImmediately();
+          stopStageLiveSpeechRef.current?.();
+          setMotion(null);
+          setStageLiveMouth('rest');
           setDisplayedPlayback(null);
-          setRoomState((prev) => (prev ? { ...prev, status: 'CLOSED', activePlayback: null } : prev));
+          setRoomState((prev) => (prev ? { ...prev, status: 'CLOSED', activePlayback: null, activeAlias: null, turnId: null } : prev));
         }
       },
-      setConnectionStatus,
+      status => {
+        if (status !== 'connected') {
+          setMotion(null);
+          stopStageLiveSpeechRef.current?.();
+        }
+        setConnectionStatus(status);
+      },
+      frame => {
+        if (frame.turnId !== speakerTurn || frame.seq <= latestMotion) return;
+        latestMotion = frame.seq;
+        clearTimeout(motionTimer);
+        const active = frame.pose || frame.live;
+        setMotion(active ? frame : null);
+        if (active) {
+          motionTimer = setTimeout(() => {
+            setMotion(null);
+            setStageLiveMouth('rest');
+          }, frame.pose ? 1250 : 4000);
+        }
+      },
     );
 
     return () => {
+      clearTimeout(motionTimer);
+      stopStageLiveSpeechRef.current?.();
       unsubscribe();
     };
   }, [audio.stopImmediately, stageSession, transport]);
 
+  // End a live line on stop, timeout, mute, or when regular card playback takes over.
+  const hasMotion = !!motion;
+  useEffect(() => {
+    if (!hasMotion || muted || !audio.audioEnabled || displayedPlayback) {
+      stopStageLiveSpeechRef.current?.();
+      stopStageLiveSpeechRef.current = null;
+      setStageLiveMouth('rest');
+    }
+  }, [audio.audioEnabled, displayedPlayback, hasMotion, muted]);
+
+  // Only an explicitly sent line contains an utterance ID. Heartbeats carry captions only.
+  useEffect(() => {
+    const live = motion?.live;
+    if (!live?.utteranceId || !live.spokenWord) return;
+    if (seenUtterancesRef.current.has(live.utteranceId)) return;
+    seenUtterancesRef.current.add(live.utteranceId);
+    if (seenUtterancesRef.current.size > 200) {
+      const first = seenUtterancesRef.current.values().next().value;
+      if (first) seenUtterancesRef.current.delete(first);
+    }
+    if (displayedPlayback) return;
+    stopStageLiveSpeechRef.current?.();
+    stopStageLiveSpeechRef.current = speakWithVisemes(live.spokenWord, {
+      muteAudio: muted || !audio.audioEnabled,
+      onPose: (p) => setStageLiveMouth(p),
+      onEnd: () => setStageLiveMouth('rest'),
+    });
+  }, [audio.audioEnabled, displayedPlayback, motion?.live?.spokenWord, motion?.live?.utteranceId, muted]);
   // Focus management for confirmation modal
   useEffect(() => {
     if (confirmAction) {
@@ -196,6 +298,8 @@ export function HostStageView({
         roomName: roomNameInput,
         prompt: promptInput,
       });
+      setPresenting(false);
+      setMuted(false);
       setCreatedRoom(created);
       setRoomState(created.state);
       setDisplayedPlayback(null);
@@ -225,15 +329,24 @@ export function HostStageView({
     if (!hostSession) return;
     setHostError(null);
     try {
+      if (kind === 'STOP') {
+        audio.stopImmediately();
+        stopStageLiveSpeechRef.current?.();
+        setMotion(null);
+        setStageLiveMouth('rest');
+      }
       const res = await transport.send(hostSession, {
         v: PROTOCOL_VERSION,
         requestId: createReqId(),
         roomId: hostSession.roomId,
+        ...(roomState?.turnId ? { turnId: roomState.turnId } : {}),
         kind,
         payload: payload as never,
       });
+      if (res.revision < revision.current) return;
+      revision.current = res.revision;
       setRoomState(res.state);
-      if (kind === 'STOP' || kind === 'PASS' || kind === 'CLOSE') {
+      if (res.ok && (kind === 'STOP' || kind === 'PASS' || kind === 'CLOSE')) {
         audio.stopImmediately();
         setDisplayedPlayback(null);
       }
@@ -247,30 +360,45 @@ export function HostStageView({
 
   if (!createdRoom || !roomState) {
     return (
-      <div className="app-shell">
+      <div className="app-shell welcome">
         <header className="top-bar">
-          <div className="brand-mark">
-            <span aria-hidden="true">★</span>
-            <span>MyTurn • Shared Stage</span>
+          <div className="brand-mark"><img src="/star.svg" alt="" />MyTurn</div>
+          <div className="badge-row">
+            <StatusBadge mode={transport.mode} />
+            <button className="btn btn-ghost mirror-launch" type="button" onClick={()=>setMirrorOpen(true)}>
+              <ScanFace size={18}/> Try live avatar
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={onNavigateJoin}>
+              Join a toast <ArrowUpRight size={17} />
+            </button>
           </div>
-          <StatusBadge mode={transport.mode} connectionStatus="connected" />
         </header>
 
-        <main className="stage-main">
-          <section className="setup-shell card" aria-labelledby="setup-heading">
+        {mirrorOpen && <dialog className="mirror-dialog" aria-label="Try live avatar" ref={dialog}
+          onClose={()=>setMirrorOpen(false)}>
+          <button className="btn btn-ghost close-mirror" type="button" aria-label="Close preview"
+            onClick={()=>dialog.current?.close()}><X size={19}/></button>
+          <Mirror standalone reducedMotion={reducedMotion} />
+        </dialog>}
+        <main className="welcome-main">
+          <div className="sky-star" aria-hidden="true">
+            <StarCharacter expression="smiling" mouthPose="rest" isTalking={false}
+              hasTimedVisemes={false} reducedMotion={reducedMotion} staticMode={false} />
+          </div>
+          <section className="setup-shell" aria-labelledby="setup-heading">
+            <div className="eyebrow"><Snowflake size={18} /> The Christmas toast</div>
             <h1 id="setup-heading" className="setup-title">
-              Start a Christmas toast
+              One toast,<br/><em>many voices.</em>
             </h1>
             <p className="setup-subtitle">
-              Put this screen where everyone can see it. Friends join from their phones to speak in
-              their own voice, hand a single line to the star, share text, or pass.
+              Gather around this screen. Friends join by phone to say a line, let the star speak, or share a caption.
             </p>
-
             <form onSubmit={handleStartRoom} className="host-panel">
               <div className="field-group">
                 <label className="field-label" htmlFor="room-name-input">
                   Gathering name
                 </label>
+                <div className="icon-input"><UsersRound size={19} />
                 <input
                   id="room-name-input"
                   className="input"
@@ -278,21 +406,29 @@ export function HostStageView({
                   onChange={(e) => setRoomNameInput(e.target.value)}
                   maxLength={48}
                   required
-                />
+                /></div>
               </div>
 
               <div className="field-group">
                 <label className="field-label" htmlFor="room-prompt-input">
                   Toast question
                 </label>
-                <input
+                <div className="icon-input question-field"><MessageCircleHeart size={19}/>
+                <textarea
+                  rows={1}
                   id="room-prompt-input"
                   className="input"
                   value={promptInput}
-                  onChange={(e) => setPromptInput(e.target.value)}
+                  onChange={(e) => setPromptInput(e.target.value.replace(/[\r\n]+/g, ' '))}
                   maxLength={140}
                   required
                 />
+                <button className="shuffle" type="button" aria-label="Try another question" title="Try another question" onClick={() => {
+                  const next = (questionIndex + 1) % questions.length;
+                  setQuestionIndex(next);
+                  setPromptInput(questions[next]!);
+                }}><Dices size={21}/></button></div>
+                <span className="sr-only" aria-live="polite">{questions[questionIndex]}</span>
               </div>
 
               {setupError && (
@@ -302,16 +438,11 @@ export function HostStageView({
               )}
 
               <button type="submit" className="btn btn-primary" disabled={creating}>
-                {creating ? 'Starting toast...' : 'Start a Christmas toast'}
+                {creating ? 'Starting toast...' : 'Start a Christmas toast'} <ArrowRight size={21}/>
               </button>
             </form>
 
-            <div className="row-between">
-              <span className="muted">Joining someone else&apos;s toast on this device?</span>
-              <button type="button" className="btn btn-ghost btn-compact" onClick={onNavigateJoin}>
-                Open guest join
-              </button>
-            </div>
+            <div className="privacy-note"><LockKeyhole size={14} /> Private drafts <span>·</span> No mic or camera needed</div>
           </section>
         </main>
       </div>
@@ -328,17 +459,19 @@ export function HostStageView({
           ? 'Speaking in the room'
           : roomState.turnActivity === 'SHOWING_TEXT'
             ? 'Sharing caption'
-            : roomState.takingMoreTime
+            : motion?.turnId === roomState.turnId
+              ? 'Sharing live avatar'
+              : roomState.takingMoreTime
               ? 'Taking a moment'
               : roomState.activeAlias
                 ? 'Composing privately'
                 : 'Waiting for next guest';
 
   return (
-    <div className="app-shell">
+    <div className={presenting && !isClosed ? 'app-shell live presenting' : 'app-shell live'}>
       <header className="top-bar">
         <div className="brand-mark">
-          <span aria-hidden="true">★</span>
+          <img src="/star.svg" alt=""/>
           <span>{roomState.roomName}</span>
         </div>
         <StatusBadge
@@ -346,15 +479,36 @@ export function HostStageView({
           connectionStatus={isClosed ? 'closed' : connectionStatus}
           audioSource={audio.audioSource}
         />
+        {!isClosed && <div className="badge-row">
+          {!presenting && <button
+            type="button"
+            className={showAgentSwarm ? 'btn btn-primary' : 'btn btn-ghost'}
+            aria-pressed={showAgentSwarm}
+            onClick={() => setShowAgentSwarm((v) => !v)}
+          >
+            <Users size={17} /> 200 Agents
+          </button>}
+          {presenting && <button className="btn btn-stop" disabled={!roomState.turnId}
+            onClick={() => void sendHostCommand('STOP', { reason: 'HOST_CLEAR' })}>Silence stage</button>}
+          <button className="btn btn-ghost" aria-pressed={presenting} onClick={() => {
+            setShowAgentSwarm(false);
+            setPresenting(!presenting);
+          }}>
+            {presenting ? <Minimize2 size={17}/> : <Expand size={17}/>}
+            {presenting ? 'Show controls' : 'Present'}
+          </button>
+        </div>}
       </header>
 
-      <main className="stage-main stage-main--active">
+      {presenting && hostError && <div className="alert-box" role="alert">{hostError}</div>}
+      <main className={displayedPlayback && displayedPlayback.caption.length > 115
+        ? 'stage-main stage-main--active long-line' : 'stage-main stage-main--active'}>
         <section className="stage-theater" aria-label="Shared toast stage">
           <Garland lightCount={roomState.lightCount} reducedMotion={reducedMotion} />
 
-          <h1 className="stage-prompt">{roomState.prompt}</h1>
+          <h1 className="stage-prompt">{isClosed ? 'Here’s to all of us!' : roomState.prompt}</h1>
 
-          <div className="stage-meta-row" aria-live="polite">
+          {!isClosed && <div className="stage-meta-row" aria-live="polite">
             <span data-testid="stage-active-alias">
               {roomState.activeAlias ? `Now: ${roomState.activeAlias}` : 'Open floor'}
             </span>
@@ -372,9 +526,9 @@ export function HostStageView({
                 </span>
               </>
             )}
-          </div>
+          </div>}
 
-          {!isClosed && !audio.audioEnabled && (
+          {!isClosed && !audio.audioEnabled && !muted && (
             <div className="confirm-box" role="region" aria-label="Stage sound setup">
               <div className="row-between">
                 <div>
@@ -385,8 +539,8 @@ export function HostStageView({
                   </strong>
                   <p className="muted" style={{ margin: '0.2rem 0 0' }}>
                     {audio.chimeStatus === 'confirming'
-                      ? 'Confirm your laptop speakers are audible, or switch to captions only.'
-                      : 'Tap once so this browser allows the star character to speak. Guests can still use text captions if muted.'}
+                      ? 'Choose captions only if you didn’t hear it.'
+                      : 'Play a short chime to check your speakers.'}
                   </p>
                 </div>
                 <div className="badge-row">
@@ -443,16 +597,66 @@ export function HostStageView({
             </div>
           )}
 
-          <StarCharacter
-            expression={displayedPlayback?.expression ?? 'smiling'}
-            mouthPose={audio.mouthPose}
-            isTalking={audio.isPlaying}
-            hasTimedVisemes={audio.hasTimedVisemes}
-            staticMode={staticCharacter}
-            reducedMotion={reducedMotion}
-          />
+          <div className="performers">
+            <ToastTree lights={roomState.treeLights} />
+            {!isClosed && !staticCharacter && motion?.turnId === roomState.turnId && (motion?.pose || motion?.live) ? (() => {
+              const effectiveLive: LiveAvatarState | null = audio.isPlaying || stageLiveMouth !== 'rest'
+                ? {
+                    ...motion.live,
+                    expression: displayedPlayback?.expression ?? motion.live?.expression ?? 'neutral',
+                    mouthPose: audio.isPlaying ? audio.mouthPose : stageLiveMouth,
+                    inputSource: 'hybrid',
+                    speaking: true,
+                  }
+                : motion.live ?? null;
+              return (
+                <div className="stage-human">
+                  <MirrorView pose={motion.pose} live={effectiveLive} />
+                </div>
+              );
+            })() :
+            <StarCharacter
+              expression={displayedPlayback?.expression ?? 'smiling'}
+              mouthPose={audio.mouthPose}
+              isTalking={audio.isPlaying}
+              hasTimedVisemes={audio.hasTimedVisemes}
+              staticMode={staticCharacter}
+              reducedMotion={reducedMotion}
+            />}
+          </div>
 
-          {showCaptions && (
+          {!presenting && !isClosed && motion?.turnId === roomState.turnId && motion.live && (
+            <div className="stage-live-telemetry" data-testid="stage-live-telemetry">
+              <span className="status-pill">Mouth: {stageLiveMouth !== 'rest' ? stageLiveMouth : motion.live.mouthPose}</span>
+              <span className="status-pill">Expression: {motion.live.inputSource === 'camera' && motion.live.expression === 'neutral'
+                ? 'mirroring' : motion.live.expression}</span>
+              {motion.live.predictedWord && (
+                <span className="status-pill status-pill--warn">
+                  Predicted: “{motion.live.predictedWord}”
+                </span>
+              )}
+            </div>
+          )}
+
+          {!isClosed && showAgentSwarm && (
+            <AgentSwarmPanel
+              pose={motion?.turnId === roomState.turnId ? motion.pose : null}
+              live={
+                motion?.turnId === roomState.turnId && motion.live
+                  ? {
+                      ...motion.live,
+                      mouthPose: stageLiveMouth !== 'rest' ? stageLiveMouth : motion.live.mouthPose,
+                    }
+                  : null
+              }
+              transport={transport}
+              roomId={createdRoom.roomId}
+              credential={createdRoom.displayCredential}
+              speakerAlias={roomState.activeAlias}
+            />
+          )}
+
+          {(showCaptions || displayedPlayback?.mode === 'CAPTION' || Boolean(motion?.live?.text) || isClosed) && (
             <div className="stage-caption-box" aria-live="polite" data-testid="stage-caption-box">
               {isClosed ? (
                 <p className="stage-caption-text">
@@ -467,14 +671,22 @@ export function HostStageView({
                     Shared by {roomState.activeAlias ?? 'Guest'}
                   </p>
                 </>
+              ) : motion?.turnId === roomState.turnId && motion.live?.text ? (
+                <>
+                  <p className="stage-caption-text" data-testid="stage-live-caption">
+                    {motion.live.text}
+                  </p>
+                  <p className="stage-caption-speaker">
+                    Live from {roomState.activeAlias ?? 'Guest'} · {motion.live.expression}
+                  </p>
+                </>
               ) : roomState.turnActivity === 'SPEAKING_SELF' && roomState.activeAlias ? (
                 <p className="stage-caption-text">
                   {roomState.activeAlias} is sharing in their own voice
                 </p>
               ) : (
                 <p className="stage-caption-speaker">
-                  Only lines a guest chooses to share appear here. Drafts remain private on each
-                  phone.
+                  {motion ? 'Live avatar' : roomState.activeAlias ? 'Take your time. The floor is yours.' : 'Save your place on your phone to take a turn.'}
                 </p>
               )}
             </div>
@@ -482,9 +694,9 @@ export function HostStageView({
         </section>
 
         <aside className="host-panel" aria-label="Host controls">
-          <section className="card host-panel">
+          {!isClosed && <section className="card host-panel">
             <div className="row-between">
-              <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Invite guests</h2>
+              <h2 style={{ margin: 0, fontSize: '1.05rem' }}><Sparkles size={18}/> Invite guests</h2>
               <button
                 type="button"
                 className="btn btn-ghost btn-compact"
@@ -503,10 +715,13 @@ export function HostStageView({
                   </div>
                 )}
                 <p className="muted" style={{ margin: 0 }}>
-                  Scan with a phone camera or share the private room invite link. Host controls
-                  stay on this laptop.
+                  {transport.mode === 'local' && ['localhost','127.0.0.1'].includes(location.hostname)
+                    ? 'This link works on this computer. For phones, start dev:lan and open its Wi-Fi address.'
+                    : 'Scan this code with your phone camera to join.'}
                 </p>
                 <div className="control-grid">
+                  <input aria-label="Private invite link" className="input" readOnly value={joinUrl}
+                    onFocus={event => event.currentTarget.select()} />
                   <button type="button" className="btn btn-primary" onClick={() => void handleCopyInvite()}>
                     Copy invite link
                   </button>
@@ -521,7 +736,7 @@ export function HostStageView({
                 )}
               </>
             )}
-          </section>
+          </section>}
 
           <section className="card host-panel">
             <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Room controls</h2>
@@ -542,7 +757,7 @@ export function HostStageView({
               <button
                 type="button"
                 className="btn btn-stop"
-                disabled={isClosed}
+                disabled={isClosed || !roomState.turnId}
                 onClick={() => void sendHostCommand('STOP', { reason: 'HOST_CLEAR' })}
               >
                 Silence stage
@@ -576,6 +791,7 @@ export function HostStageView({
                 type="button"
                 className="btn btn-primary"
                 onClick={() => {
+                  void audio.disableSound();
                   setCreatedRoom(null);
                   setRoomState(null);
                   setDisplayedPlayback(null);
@@ -586,8 +802,8 @@ export function HostStageView({
             )}
           </section>
 
-          <section className="card host-panel">
-            <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Stage display options</h2>
+          {!isClosed && <section className="card host-panel display-options">
+            <h2 style={{ margin: 0, fontSize: '1.05rem' }}><MoonStar size={17}/> Stage display options</h2>
             <div className="control-grid">
               <button
                 type="button"
@@ -621,9 +837,7 @@ export function HostStageView({
                   const nextMuted = !muted;
                   setMuted(nextMuted);
                   if (!nextMuted) {
-                    void audio.enableSound().then((ok) => {
-                      if (ok) void audio.confirmSound();
-                    });
+                    void audio.enableSound();
                   } else {
                     void audio.disableSound();
                   }
@@ -641,7 +855,7 @@ export function HostStageView({
                 Play test chime again
               </button>
             )}
-          </section>
+          </section>}
         </aside>
       </main>
 
@@ -653,6 +867,11 @@ export function HostStageView({
           aria-labelledby="confirm-modal-title"
           onKeyDown={(e) => {
             if (e.key === 'Escape') setConfirmAction(null);
+            if (e.key === 'Tab') {
+              const buttons = Array.from(e.currentTarget.querySelectorAll('button'));
+              e.preventDefault();
+              buttons.find(button => button !== document.activeElement)?.focus();
+            }
           }}
         >
           <div className="modal-card">

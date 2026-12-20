@@ -1,3 +1,4 @@
+import { sha256 } from '@noble/hashes/sha256';
 import type { ExpressionId, VoiceId } from './types.js';
 
 export interface ApprovalDigestInput {
@@ -25,7 +26,9 @@ export function canonicalApprovalPayload(input: ApprovalDigestInput): string {
 
 export async function sha256Hex(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const digest = globalThis.crypto?.subtle
+    ? await globalThis.crypto.subtle.digest('SHA-256', bytes)
+    : sha256(bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 

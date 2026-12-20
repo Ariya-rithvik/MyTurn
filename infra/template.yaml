@@ -23,7 +23,7 @@ Parameters:
 Globals:
   Function:
     Runtime: nodejs24.x
-    Architecture: arm64
+    Architectures: [arm64]
     MemorySize: 256
     Timeout: 15
     Environment:

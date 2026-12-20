@@ -1,7 +1,7 @@
 import { ApiGatewayManagementApiClient, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
-import { PROTOCOL_VERSION, ROOM_TTL_MS } from '@myturn/protocol';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { PROTOCOL_VERSION, ROOM_TTL_MS, isMotion } from '@myturn/protocol';
 import { DynamoRoomStore } from './dynamoStore.js';
 import { MyTurnEngine } from './engine.js';
 import { createLocalMockSynthesizer } from './polly.js';
@@ -61,6 +61,40 @@ export async function handler(event: WsEvent) {
   }
 
   const body = event.body ? (JSON.parse(event.body) as Record<string, unknown>) : {};
+  if (isMotion(body) && domainName && stage) {
+    const binding = await ddbDoc.send(new GetCommand({
+      TableName: TABLE_NAME, Key: { pk: `CONNMAP#${connectionId}`, sk: 'META' }, ConsistentRead: true,
+    }));
+    const roomId = binding.Item?.roomId;
+    if (!roomId) return { statusCode: 403 };
+    const [room, peers] = await Promise.all([
+      store.getRoom(roomId),
+      ddbDoc.send(new QueryCommand({
+        TableName: TABLE_NAME, ConsistentRead: true,
+        KeyConditionExpression: 'pk = :room AND begins_with(sk, :prefix)',
+        ExpressionAttributeValues: { ':room': `ROOM#${roomId}`, ':prefix': 'CONN#' },
+      })),
+    ]);
+    const sender = peers.Items?.find(peer => peer.connectionId === connectionId);
+    if (room?.status !== 'OPEN' || room.expiresAt <= Date.now() || room.turnId !== body.turnId ||
+        sender?.role !== 'guest' || !sender.memberId || sender.memberId !== room.activeMemberId) {
+      return { statusCode: 403 };
+    }
+    const api = new ApiGatewayManagementApiClient({ endpoint: `https://${domainName}/${stage}`, region: REGION });
+    const recipients = (peers.Items ?? []).filter(
+      (peer) => peer.connectionId !== connectionId && peer.role === 'stage',
+    );
+    const payload = Buffer.from(JSON.stringify(body));
+    for (let i = 0; i < recipients.length; i += 50) {
+      await Promise.allSettled(
+        recipients.slice(i, i + 50).map((peer) =>
+          api.send(new PostToConnectionCommand({ ConnectionId: peer.connectionId, Data: payload })),
+        ),
+      );
+    }
+    return { statusCode: 200 };
+  }
+
   if (body.type === 'AUTH') {
     const roomId = typeof body.roomId === 'string' ? body.roomId : '';
     const credential = typeof body.credential === 'string' ? body.credential : '';
