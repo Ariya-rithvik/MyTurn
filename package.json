@@ -10,6 +10,7 @@
     "tests/e2e"
   ],
   "scripts": {
+    "check:aws": "npm run build --workspace=@myturn/protocol && npm run build --workspace=@myturn/api && node scripts/check-aws.mjs",
     "postinstall": "npm run build --workspace=@myturn/protocol",
     "dev": "node scripts/dev-local.mjs",
     "dev:avatar": "node scripts/dev-local.mjs --avatar",

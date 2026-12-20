@@ -1,5 +1,9 @@
 # MyTurn
 
+[Winter Hacks writeup and AWS demo](docs/WINTER_HACKS.md) · [AWS deployment guide](infra/README.md)
+
+For a winter gathering, a guest can prepare a toast at their own pace and share it through an avatar. Run `npm run check:aws` after `npm ci` with AWS SAM CLI installed to build and test the room handlers locally.
+
 MyTurn helps people who stammer or have difficulty speaking prepare a message, review it and speak through an avatar. Combine typing, personal movement cues, experimental English lip reading and isolated American Sign Language signs. The speaker chooses the final words.
 
 [Watch the synthetic avatar demo](docs/previews/MyTurn-local-avatar-demo.mp4) · [Rehearsal and recording guide](docs/TAVUS.md) · [Eye controls](docs/EYE_ACCESS.md)
