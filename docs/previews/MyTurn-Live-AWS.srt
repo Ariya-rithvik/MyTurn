@@ -1,0 +1,99 @@
+1
+00:00:00,000 --> 00:00:05,000
+For people who stammer, even a short introduction can take time.
+
+2
+00:00:05,000 --> 00:00:07,400
+Hello, my name is Ariya.
+
+3
+00:00:07,400 --> 00:00:09,400
+Thank you for giving me this opportunity.
+
+4
+00:00:09,400 --> 00:00:12,400
+I’m excited to introduce my project, MyTurn.
+
+5
+00:00:12,400 --> 00:00:17,400
+The speaker can turn on the camera to mirror small movements.
+
+6
+00:00:17,400 --> 00:00:22,400
+Watch the brow, smile and blink indicators.
+
+7
+00:00:22,400 --> 00:00:27,400
+The speaker can adjust sensitivity or reset their resting face.
+
+8
+00:00:27,400 --> 00:00:31,400
+The experimental English model runs on this laptop.
+
+9
+00:00:31,400 --> 00:00:35,400
+Mouth a short phrase to get a suggested draft.
+
+10
+00:00:35,400 --> 00:00:40,400
+This suggestion repeats words. The speaker can correct it or try again.
+
+11
+00:00:40,400 --> 00:00:45,400
+A gesture adds “yes” to a private draft.
+
+12
+00:00:45,400 --> 00:00:51,400
+Each match can be accepted or removed as the list grows.
+
+13
+00:00:51,400 --> 00:00:56,400
+These are individual test words. Nothing has been spoken yet.
+
+14
+00:00:56,400 --> 00:01:01,400
+A separate model suggests individual American Sign Language words.
+
+15
+00:01:01,400 --> 00:01:05,400
+When the model is unsure, the speaker chooses a word or retries.
+
+16
+00:01:05,400 --> 00:01:10,400
+The selected word, “pretend,” joins the editable draft.
+
+17
+00:01:10,400 --> 00:01:15,400
+Review the words, then press “Confirm and speak” to send them to Tavus.
+
+18
+00:01:15,400 --> 00:01:19,000
+Yes, no, good, no, question. Pretend.
+
+19
+00:01:19,000 --> 00:01:24,000
+In a separate Christmas toast room, guests can speak through a shared star.
+
+20
+00:01:24,000 --> 00:01:29,000
+Asha joins from a second browser. The stage shows her turn as she writes.
+
+21
+00:01:29,000 --> 00:01:34,000
+Asha reviews her exact words and chooses to speak once with Kajal.
+
+22
+00:01:34,000 --> 00:01:37,500
+This winter, thank you for giving everyone time to speak.
+
+23
+00:01:37,500 --> 00:01:41,000
+Merry Christmas, my friends!
+
+24
+00:01:41,000 --> 00:01:48,000
+This live toast used the deployed MyTurn backend in Mumbai.
+
+25
+00:01:48,000 --> 00:01:52,000
+At a winter gathering, everyone deserves a turn.

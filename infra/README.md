@@ -1,6 +1,6 @@
 # MyTurn AWS Deployment & Teardown Guide
 
-> Status: Prepared for `ap-south-1` (Mumbai) with `nodejs24.x` Lambdas, Polly `Kajal` (`en-IN`, `neural`), DynamoDB TTL, API Gateway HTTP + WebSocket APIs, and Amplify Hosting. **Not deployed or provisioned in this environment.**
+> On December 20, 2026, we verified the deployed `myturn-winter-hacks` stack in Mumbai (`ap-south-1`) with a local web frontend. Two browser sessions completed a live room and Polly playback test. [Demo and results](../docs/WINTER_HACKS.md). Amplify hosting is optional and was not part of that test.
 
 ## Prerequisites
 1. Verified AWS account and credentials (`aws sts get-caller-identity`).

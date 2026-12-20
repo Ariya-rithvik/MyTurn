@@ -22,7 +22,7 @@ The Studio checks also cover both character styles, 478 points in the private ma
 
 The local file test uses `tests/e2e/fixtures/guest-tone.webm`, an eight-second version of the same synthetic portrait with a generated 180 Hz tone. It checks recognition of the middle pitch band, muted playback, pausing longer than the worker watchdog interval, resuming and clearing the analysis. The separate avatar window test checks local speech start/completion, mouth movement, caption removal and the absence of camera video, editable drafts and face-map controls in that window.
 
-The microphone tests use simulated input and permission changes. Physical webcams, real microphone transcription, crossed-hand accuracy, physical phones, audio routing in a live call and AWS remain unverified.
+The microphone tests use simulated input and permission changes. Physical webcams, real microphone transcription, crossed-hand accuracy, physical phones, and audio routing in a live call remain unverified. See the [separate live AWS test](WINTER_HACKS.md).
 
 ### Rig qualification, shape mapping, and license gate
 
@@ -36,7 +36,7 @@ The microphone tests use simulated input and permission changes. Physical webcam
 
 [Studio](previews/idle-avatar.png) · [Face map](previews/live-avatar.png) · [Winter](previews/winter-avatar.png) · [Local clip](previews/clip-avatar.png) · [Meeting](previews/meeting-avatar.png) · [Guest](previews/guest-avatar.png) · [Stage](previews/shared-avatar.png)
 
-Installed Chrome also ran the flow with offline device speech. Set `$env:TEST_VOICE='browser'` in PowerShell before `npm run test:e2e` to repeat it. The test observes browser speech status, the start event, natural completion, early stop and lease expiry. No microphone or system audio recording was used. The local mock suite separately exercises synthetic mouth timing. Live AWS deployment and Polly synthesis remain unrun.
+Installed Chrome also ran the flow with offline device speech. Set `$env:TEST_VOICE='browser'` in PowerShell before `npm run test:e2e` to repeat it. The test observes browser speech status, the start event, natural completion, early stop and lease expiry. No microphone or system audio recording was used. The local mock suite separately exercises synthetic mouth timing. The later [live AWS test](WINTER_HACKS.md) verified Polly synthesis in a separate two-browser run.
 
 ## Acceptance Matrix Status
 
@@ -58,6 +58,7 @@ Installed Chrome also ran the flow with offline device speech. Set `$env:TEST_VO
 | Missing mouth timings | **PASS** (unit + component) | `engine.test.ts` tests Polly marks failure tolerance (`visemes: []`); `components.test.tsx` verifies static talking indicator when `hasTimedVisemes === false`. |
 | Room closed or new turn | **PASS** (automated local) | E2E tests `FINISH` advancing turn (`1 light lit` -> `2 lights lit`), `LOCK` rejecting new joins, and `CLOSE` ending guest & stage views. |
 | Keyboard, focus & reduced motion | **PASS** (component + E2E) | `components.test.tsx` verifies `Escape` closes dialog and restores focus; E2E tests `Enter` submit on join, `Reduced motion`, collaborative `TAP_TREE`, `320`/`360`/`768`/`1366` widths, and `683×384` (200% zoom) zero overflow. |
+| Two Chrome sessions + deployed AWS | **PASS** | [Room join, live updates, Polly speech and animated mouth playback](WINTER_HACKS.md). |
 | Physical phones + live AWS Polly | **UNRUN** | Requires physical laptop + two phones on `npm run dev:lan` / deployed HTTPS and an authorized AWS SAM + Amplify deployment (`infra/README.md`). |
 | Competing update | **PASS** | A competing turn wins the write. The old caption is rejected without a PLAYBACK event. |
 | Infrastructure | **PARTIAL** | SAM validation with lint passed locally. Concurrent Lambda invocations and live speech remain unverified. |

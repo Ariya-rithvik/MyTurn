@@ -1,12 +1,34 @@
-# MyTurn
+# MyTurn · Your words, your pace
 
-[Winter Hacks writeup and AWS demo](docs/WINTER_HACKS.md) · [AWS deployment guide](infra/README.md)
+At a Christmas gathering, the microphone can move on before someone who stammers finishes a sentence. MyTurn lets the speaker hold their place, prepare a message privately and decide when the room hears it.
 
-For a winter gathering, a guest can prepare a toast at their own pace and share it through an avatar. Run `npm run check:aws` after `npm ci` with AWS SAM CLI installed to build and test the room handlers locally.
+**[Watch the 1:52 demo with sound](https://github.com/Ariya-rithvik/MyTurn/raw/refs/heads/main/docs/previews/MyTurn-Live-AWS.mp4)** · [English subtitles](docs/previews/MyTurn-Live-AWS.srt) · [Winter Hacks writeup](docs/WINTER_HACKS.md) · [AWS setup](infra/README.md)
 
-MyTurn helps people who stammer or have difficulty speaking prepare a message, review it and speak through an avatar. Combine typing, personal movement cues, experimental English lip reading and isolated American Sign Language signs. The speaker chooses the final words.
+## Three ways to prepare a message
 
-[Watch the synthetic avatar demo](docs/previews/MyTurn-local-avatar-demo.mp4) · [Rehearsal and recording guide](docs/TAVUS.md) · [Eye controls](docs/EYE_ACCESS.md)
+| Input | What the speaker does |
+| --- | --- |
+| Typing | Write or edit a private draft. [Eye controls](docs/EYE_ACCESS.md) provide another way to select keys. |
+| Lip reading • experimental | Mouth a short English phrase and review the suggestion. In informal trials the creator reported roughly one or two correct guesses in five attempts. This is a personal observation, not a measured accuracy rate. |
+| Signs and gestures | Use gesture shortcuts, personal cues or supported individual American Sign Language signs. Choose or correct each word before speaking. Continuous signing and ASL grammar translation remain future work. |
+
+### What the other person sees
+
+The speaker can use their own camera for input and share only the avatar window with sound. Their hands, draft and controls stay out of the shared view. A listener sees a speaking avatar after the speaker confirms the words. The demo uses Jamie, a stock Tavus avatar. A personal portrait is available for local rehearsal. The camera can also track brows, blinks and smiles. A photorealistic live copy of the speaker and reliable routing across meeting apps remain goals.
+
+![Reviewing a sign draft, confirming it and playing it through the Tavus avatar](docs/previews/sign-review.gif)
+
+## Live AWS test · Christmas toast
+
+In the second part of the demo, a guest joins a shared winter stage from another browser session. The guest saves a turn, reviews a line and sends it to a speaking star. The stage runs separately from the Tavus avatar.
+
+![The shared Christmas stage plays the guest’s approved toast with Amazon Polly](docs/previews/polly-toast.gif)
+
+On December 20, 2026 we tested a local browser frontend against the deployed AWS backend in Mumbai. API Gateway handled HTTP requests and WebSocket updates, Lambda ran the room logic and DynamoDB held temporary room state. Amazon Polly returned **5.66 seconds of Kajal speech and 62 mouth timing marks** for one approved toast. The browser test observed six distinct mouth poses. See [the live test and timestamps](docs/WINTER_HACKS.md).
+
+For a no-cloud check, run `npm ci` then `npm run check:aws` with AWS SAM CLI installed. This separate test simulates DynamoDB and disables Polly.
+
+[Local avatar demo](docs/previews/MyTurn-local-avatar-demo.mp4) · [Rehearsal guide](docs/TAVUS.md)
 
 ## Try Studio locally
 
